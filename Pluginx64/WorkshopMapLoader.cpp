@@ -156,6 +156,21 @@ void Pluginx64::RefreshMapsFunct(std::string mapsfolders)
 	MapList.clear();
 
 	std::vector<std::filesystem::path> MapsDirectories;
+	std::vector<std::filesystem::path> LooseMapFiles; //.upk/.udk files placed directly in the maps folder
+
+	auto isLooseMapFile = [this](const std::filesystem::path& p_path)
+	{
+		const std::string extension = ToLowerConfigValue(p_path.extension().string());
+		if (extension != ".upk" && extension != ".udk")
+			return false;
+
+		for (const std::string& texture : WorkshopTexturesFilesList) //never list the workshop texture packages as maps
+		{
+			if (ToLowerConfigValue(p_path.filename().string()) == ToLowerConfigValue(texture))
+				return false;
+		}
+		return true;
+	};
 
 	for (const auto& dir : fs::directory_iterator(mapsfolders))
 	{
@@ -163,9 +178,13 @@ void Pluginx64::RefreshMapsFunct(std::string mapsfolders)
 		{
 			MapsDirectories.push_back(dir.path());
 		}
+		else if (dir.is_regular_file() && isLooseMapFile(dir.path()))
+		{
+			LooseMapFiles.push_back(dir.path());
+		}
 	}
 
-	if (MapsDirectories.size() == 0) { cvarManager->log("No maps detected"); return; }
+	if (MapsDirectories.size() == 0 && LooseMapFiles.size() == 0) { cvarManager->log("No maps detected"); return; }
 
 	for (int i = 0; i < MapsDirectories.size(); i++)
 	{
@@ -288,7 +307,57 @@ void Pluginx64::RefreshMapsFunct(std::string mapsfolders)
 		cvarManager->log("");
 	}
 
+	//Maps that are just a .upk/.udk dropped in the maps folder (no subfolder, no json)
+	for (const auto& mapFile : LooseMapFiles)
+	{
+		cvarManager->log("Map file found in the maps folder : " + mapFile.string());
 
+		Map map;
+		map.Folder = mapFile.parent_path();
+		map.UpkFile = mapFile;
+		map.ZipFile = "NoZipFound";
+		map.JsonFile = "NoInfos";
+		map.mapName = replace(mapFile.stem().string(), *"_", *" ");
+		map.isLooseFile = true;
+
+		//use an image with the same name as the map (MyMap.udk + MyMap.png) as its preview, if there is one
+		std::string previewPath = IfNoPreviewImagePath;
+		for (const std::string& imageExtension : { ".png", ".jpg", ".jfif" })
+		{
+			std::filesystem::path candidate = mapFile;
+			candidate.replace_extension(imageExtension);
+			if (Utils::DirectoryOrFileExists(candidate))
+			{
+				previewPath = candidate.string();
+				break;
+			}
+		}
+		map.PreviewImage = std::make_shared<ImageWrapper>(previewPath, false, true);
+		map.isPreviewImageLoaded = true;
+
+		MapList.push_back(map);
+	}
+}
+
+std::string Pluginx64::GetMapTitle(const Map& map)
+{
+	if (map.isLooseFile || map.JsonFile != "NoInfos")
+		return map.mapName;
+
+	return replace(map.Folder.filename().string(), *"_", *" ");
+}
+
+void Pluginx64::DeleteMapFiles(const Map& map)
+{
+	std::error_code errorCode;
+
+	if (map.isLooseFile)
+		fs::remove(map.UpkFile, errorCode); //the folder is the whole maps folder here, so only delete the map file
+	else
+		fs::remove_all(map.Folder, errorCode);
+
+	if (errorCode)
+		cvarManager->log("Couldn't delete the map : " + errorCode.message());
 }
 
 void Pluginx64::AddMapManually(std::string mapName, std::string mapAuthor, std::string mapDescription, std::filesystem::path mapsDirectoryPath, std::filesystem::path mapFilePath, std::filesystem::path imagePath)
