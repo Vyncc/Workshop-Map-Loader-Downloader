@@ -158,8 +158,15 @@ void Pluginx64::RefreshMapsFunct(std::string mapsfolders)
 	std::vector<std::filesystem::path> MapsDirectories;
 	std::vector<std::filesystem::path> LooseMapFiles; //.upk/.udk files placed directly in the maps folder
 
-	auto isLooseMapFile = [this](const std::filesystem::path& p_path)
+	//the game's own packages live in CookedPCConsole: never list them as maps, each would get a Delete Map button
+	std::error_code gameFolderError;
+	const bool isGameFolder = fs::equivalent(mapsfolders, RLCookedPCConsole_Path, gameFolderError);
+
+	auto isLooseMapFile = [this, isGameFolder](const std::filesystem::path& p_path)
 	{
+		if (isGameFolder)
+			return false;
+
 		const std::string extension = ToLowerConfigValue(p_path.extension().string());
 		if (extension != ".upk" && extension != ".udk")
 			return false;
