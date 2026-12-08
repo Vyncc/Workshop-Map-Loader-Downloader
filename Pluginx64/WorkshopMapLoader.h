@@ -6,6 +6,9 @@
 
 #include "BakkesPluginsMapInstaller.h"
 
+#include <map>
+#include <set>
+
 struct Map
 {
 	std::string mapName;
@@ -20,6 +23,8 @@ struct Map
 	bool isPreviewImageLoaded;
 	bool isLooseFile = false; //true when the .upk/.udk sits directly in the maps folder instead of in its own subfolder
 	bool severalMapFiles = false; //true when the folder has no map file itself but several in its subfolders
+	bool isFavorite = false;
+	long long lastPlayed = 0; //unix time of the last launch from the plugin, 0 if never
 };
 
 struct GameSetting
@@ -193,6 +198,21 @@ public:
 	std::atomic<bool> m_refreshPending = false; //set when the window opens or the maps folder changes, consumed while rendering
 	std::string m_lastRefreshedFolder;
 	std::filesystem::file_time_type m_lastRefreshedWriteTime{};
+
+	//Favorites and sorting, saved in data/WorkshopMapLoader/maplist.json
+	int m_mapSortMode = 0; //0 = by name, 1 = recently played. Favorites always come first
+	std::set<std::string> m_favoriteMaps;
+	std::map<std::string, long long> m_mapLastPlayed;
+	bool m_mapListPrefsLoaded = false;
+	bool m_closeLaunchModePopup = false; //set when a Custom Game starts, the launch popup closes itself on its next frame
+	std::string GetMapKey(const Map& map);
+	void LoadMapListPrefs();
+	void SaveMapListPrefs();
+	void SortMapList();
+	void SetMapSortMode(int sortMode);
+	void ToggleFavorite(const Map& map);
+	void MarkMapPlayed(const Map& map);
+	void renderFavoriteStar(ImDrawList* drawList, ImVec2 center, float radius);
 	void AddMapManually(std::string mapName, std::string mapAuthor, std::string mapDescription, std::filesystem::path mapsDirectoryPath, std::filesystem::path mapFilePath, std::filesystem::path imagePath);
 
 public:

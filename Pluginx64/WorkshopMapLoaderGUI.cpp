@@ -144,6 +144,21 @@ void Pluginx64::Render()
 			ImGui::EndMenu();
 		}
 
+		if (ImGui::BeginMenu(g_pluginTexts.SortMapsText.c_str())) //"Sort Maps"
+		{
+			if (!m_mapListPrefsLoaded)
+				LoadMapListPrefs();
+
+			if (ImGui::MenuItem(g_pluginTexts.SortByNameText.c_str(), nullptr, m_mapSortMode == 0))
+				SetMapSortMode(0);
+			if (ImGui::MenuItem(g_pluginTexts.SortByRecentText.c_str(), nullptr, m_mapSortMode == 1))
+				SetMapSortMode(1);
+
+			ImGui::Separator();
+			ImGui::TextDisabled("%s", g_pluginTexts.FavoritesFirstText.c_str());
+			ImGui::EndMenu();
+		}
+
 
 		if (ImGui::BeginMenu(g_pluginTexts.MultiplayerText.c_str())) //"Multiplayer"
 		{
@@ -603,6 +618,9 @@ void Pluginx64::renderMaps_DisplayMode_0(Map map)
 			}
 		}
 
+		if (map.isFavorite)
+			renderFavoriteStar(draw_list, ImVec2(ImageMin.x + 14.f, ImageMin.y + 14.f), 10.f);
+
 		if (map.JsonFile == "NoInfos")
 		{
 			draw_list->AddText(fontA, 25.f, ImVec2(ImageMax.x + 4.f, ButtonRectMin.y + 10.f), ImColor(255, 255, 255, 255),
@@ -640,6 +658,11 @@ void Pluginx64::renderMaps_DisplayMode_0(Map map)
 				LPCWSTR L_CurrentMapsDir = w_CurrentMapsDir.c_str();
 
 				ShellExecute(NULL, L"open", L_CurrentMapsDir, NULL, NULL, SW_SHOWDEFAULT);
+			}
+
+			if (ImGui::Selectable(map.isFavorite ? g_pluginTexts.RemoveFavoriteText.c_str() : g_pluginTexts.AddFavoriteText.c_str()))
+			{
+				ToggleFavorite(map);
 			}
 
 			if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
@@ -699,6 +722,9 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 
 		draw_list->AddText(fontA, 15.5f, ImVec2(ButtonRectMin.x + 5.f, ButtonRectMin.y + 6.f), ImColor(255, 255, 255, 255), mapTitle.c_str()); //Map title
 
+		if (map.isFavorite)
+			renderFavoriteStar(draw_list, ImVec2(ButtonRectMax.x - 14.f, ButtonRectMin.y + 14.f), 8.f);
+
 		ImGui::EndGroup();
 
 		if (ImGui::BeginPopupContextItem("Map context menu"))
@@ -711,6 +737,11 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 				ShellExecute(NULL, L"open", L_CurrentMapsDir, NULL, NULL, SW_SHOWDEFAULT);
 			}
 
+			if (ImGui::Selectable(map.isFavorite ? g_pluginTexts.RemoveFavoriteText.c_str() : g_pluginTexts.AddFavoriteText.c_str()))
+			{
+				ToggleFavorite(map);
+			}
+
 			if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
 			{
 				DeleteMapFiles(map);
@@ -719,6 +750,24 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 			ImGui::EndPopup();
 		}
 	}
+}
+
+void Pluginx64::renderFavoriteStar(ImDrawList* drawList, ImVec2 center, float radius)
+{
+	//five-pointed star: outer and inner points alternate, starting at the top
+	ImVec2 points[10];
+	for (int i = 0; i < 10; i++)
+	{
+		const float angle = -IM_PI / 2.f + i * IM_PI / 5.f;
+		const float pointRadius = (i % 2 == 0) ? radius : radius * 0.45f;
+		points[i] = ImVec2(center.x + cosf(angle) * pointRadius, center.y + sinf(angle) * pointRadius);
+	}
+
+	for (int i = 0; i < 10; i++)
+	{
+		drawList->AddTriangleFilled(center, points[i], points[(i + 1) % 10], ImColor(255, 200, 40, 255));
+	}
+	drawList->AddPolyline(points, 10, ImColor(40, 30, 0, 255), true, 1.5f);
 }
 
 void Pluginx64::renderLaunchModePopup(Map curMap)
@@ -731,6 +780,7 @@ void Pluginx64::renderLaunchModePopup(Map curMap)
 				{
 					cvarManager->executeCommand("load_workshop \"" + curMap.UpkFile.string() + "\"");
 				});
+			MarkMapPlayed(curMap);
 
 			ImGui::CloseCurrentPopup();
 		}
@@ -742,6 +792,12 @@ void Pluginx64::renderLaunchModePopup(Map curMap)
 			ImGui::OpenPopup("CustomGame");
 		}
 		renderCustomGamePopup(curMap);
+
+		if (m_closeLaunchModePopup) //a Custom Game just started and the list may have been re-sorted, so this popup could now belong to another map
+		{
+			m_closeLaunchModePopup = false;
+			ImGui::CloseCurrentPopup();
+		}
 
 		CenterNexIMGUItItem(200.f);
 		if (ImGui::Button(g_pluginTexts.CancelText.c_str(), ImVec2(200.f, 50.f)))
@@ -839,6 +895,8 @@ void Pluginx64::renderCustomGamePopup(Map curMap)
 					{
 						gameWrapper->ExecuteUnrealCommand("start " + curMap.UpkFile.string() + "?game=" + gameModes->GetSelectedValue() + "?GameTags=BotsNone," + getMutatorsCommandString() + "?NumPublicConnections=" + std::to_string(nbPlayers) + "?NumOpenPublicConnections=" + std::to_string(nbPlayers) + "?Lan?Listen");
 					});
+				MarkMapPlayed(curMap);
+				m_closeLaunchModePopup = true;
 
 				//cvarManager->log("Command : start " + curMap.Folder.string() + "/" + curMap.UpkFile.filename().string() + "?game=" + gameModes->GetSelectedValue() + "?GameTags=BotsNone," + getMutatorsCommandString() + "?NumPublicConnections=" + std::to_string(nbPlayers) + "?NumOpenPublicConnections=" + std::to_string(nbPlayers) + "?Lan?Listen");
 

@@ -54,6 +54,17 @@ namespace
 
 		return p_defaultValue;
 	}
+
+	std::string ToUtf8(const std::wstring& p_value) //never throws, unlike path::string() with characters outside the code page
+	{
+		if(p_value.empty())
+			return "";
+
+		const int length = WideCharToMultiByte(CP_UTF8, 0, p_value.c_str(), static_cast<int>(p_value.size()), nullptr, 0, nullptr, nullptr);
+		std::string result(length, '\0');
+		WideCharToMultiByte(CP_UTF8, 0, p_value.c_str(), static_cast<int>(p_value.size()), result.data(), length, nullptr, nullptr);
+		return result;
+	}
 }
 
 void Pluginx64::onLoad()
@@ -411,6 +422,8 @@ void Pluginx64::RefreshMapsFunct(std::string mapsfolders)
 
 		MapList.push_back(map);
 	}
+
+	SortMapList();
 }
 
 std::string Pluginx64::GetMapTitle(const Map& map)
@@ -448,6 +461,141 @@ void Pluginx64::RefreshMapsIfChanged()
 		return;
 
 	RefreshMapsFunct(mapsFolder);
+}
+
+std::string Pluginx64::GetMapKey(const Map& map)
+{
+	//the folder name for a map in its own folder (its .upk may get renamed), the file name for a loose map
+	const std::filesystem::path& keyPath = map.isLooseFile ? map.UpkFile : map.Folder;
+	return ToUtf8(keyPath.filename().wstring());
+}
+
+void Pluginx64::LoadMapListPrefs()
+{
+	m_mapListPrefsLoaded = true;
+
+	std::ifstream prefsFile(g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\maplist.json");
+	if (!prefsFile)
+		return;
+
+	Json::Value prefs;
+	Json::Reader reader;
+	if (!reader.parse(prefsFile, prefs) || !prefs.isObject())
+	{
+		cvarManager->log("maplist.json couldn't be read, using the default sorting");
+		return;
+	}
+
+	try //jsoncpp throws when a hand-edited value has the wrong type or is out of range
+	{
+		const Json::Value& sortMode = prefs["SortMode"];
+		m_mapSortMode = sortMode.isInt() && sortMode.asInt() == 1 ? 1 : 0;
+
+		for (const Json::Value& favorite : prefs["Favorites"])
+		{
+			if (favorite.isString())
+				m_favoriteMaps.insert(favorite.asString());
+		}
+
+		const Json::Value& lastPlayed = prefs["LastPlayed"];
+		if (lastPlayed.isObject())
+		{
+			for (const std::string& key : lastPlayed.getMemberNames())
+			{
+				if (lastPlayed[key].isInt64())
+					m_mapLastPlayed[key] = lastPlayed[key].asInt64();
+			}
+		}
+	}
+	catch (const std::exception& ex)
+	{
+		cvarManager->log(std::string("maplist.json has a value that couldn't be read : ") + ex.what());
+	}
+}
+
+void Pluginx64::SaveMapListPrefs()
+{
+	Json::Value prefs;
+	prefs["SortMode"] = m_mapSortMode;
+	prefs["Favorites"] = Json::Value(Json::arrayValue);
+	for (const std::string& favorite : m_favoriteMaps)
+		prefs["Favorites"].append(favorite);
+	prefs["LastPlayed"] = Json::Value(Json::objectValue);
+	for (const auto& [key, time] : m_mapLastPlayed)
+		prefs["LastPlayed"][key] = Json::Int64(time);
+
+	Json::StreamWriterBuilder writer;
+	writer["indentation"] = "\t";
+	std::ofstream prefsFile(g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\maplist.json");
+	if (prefsFile)
+		prefsFile << Json::writeString(writer, prefs);
+	else
+		cvarManager->log("Couldn't save maplist.json");
+}
+
+void Pluginx64::SortMapList()
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	for (Map& map : MapList)
+	{
+		const std::string key = GetMapKey(map);
+		map.isFavorite = m_favoriteMaps.count(key) > 0;
+		const auto lastPlayed = m_mapLastPlayed.find(key);
+		map.lastPlayed = lastPlayed != m_mapLastPlayed.end() ? lastPlayed->second : 0;
+	}
+
+	auto lowerTitle = [this](const Map& map)
+	{
+		std::string title = GetMapTitle(map);
+		std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return title;
+	};
+
+	std::stable_sort(MapList.begin(), MapList.end(), [&](const Map& a, const Map& b)
+		{
+			if (a.isFavorite != b.isFavorite)
+				return a.isFavorite;
+			if (m_mapSortMode == 1 && a.lastPlayed != b.lastPlayed)
+				return a.lastPlayed > b.lastPlayed;
+			return lowerTitle(a) < lowerTitle(b);
+		});
+}
+
+void Pluginx64::SetMapSortMode(int sortMode)
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	m_mapSortMode = sortMode;
+	SaveMapListPrefs();
+	SortMapList();
+}
+
+void Pluginx64::ToggleFavorite(const Map& map)
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	const std::string key = GetMapKey(map);
+	if (m_favoriteMaps.count(key))
+		m_favoriteMaps.erase(key);
+	else
+		m_favoriteMaps.insert(key);
+
+	SaveMapListPrefs();
+	SortMapList();
+}
+
+void Pluginx64::MarkMapPlayed(const Map& map)
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	m_mapLastPlayed[GetMapKey(map)] = static_cast<long long>(std::time(nullptr));
+	SaveMapListPrefs();
+	SortMapList();
 }
 
 void Pluginx64::AddMapManually(std::string mapName, std::string mapAuthor, std::string mapDescription, std::filesystem::path mapsDirectoryPath, std::filesystem::path mapFilePath, std::filesystem::path imagePath)

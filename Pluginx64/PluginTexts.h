@@ -23,6 +23,12 @@ public:
 	std::string RefreshMapsButtonText;
 	std::string SavePathText;
 	std::string MapsPerLineText;
+	std::string SortMapsText;
+	std::string SortByNameText;
+	std::string SortByRecentText;
+	std::string FavoritesFirstText;
+	std::string AddFavoriteText;
+	std::string RemoveFavoriteText;
 	std::string OpenMapDirText;
 	std::string DeleteMapText;
 	std::string NoMapFileText;

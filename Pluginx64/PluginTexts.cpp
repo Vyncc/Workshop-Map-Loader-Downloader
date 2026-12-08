@@ -23,6 +23,12 @@ void PluginTexts::SetLanguage(bool p_french)
 		RefreshMapsButtonText = "Refresh Maps";
 		SavePathText = "Save Path";
 		MapsPerLineText = "Maps Per Line :";
+		SortMapsText = "Sort Maps";
+		SortByNameText = "By name";
+		SortByRecentText = "Recently played";
+		FavoritesFirstText = "Favorites always come first. Right-click a map to add one.";
+		AddFavoriteText = "Add to favorites";
+		RemoveFavoriteText = "Remove from favorites";
 		OpenMapDirText = "Open map directory";
 		DeleteMapText = "Delete map";
 		NoMapFileText = "No map file (.upk or .udk) in this folder.\nClick to open it.";
@@ -123,6 +129,12 @@ void PluginTexts::SetLanguage(bool p_french)
 		RefreshMapsButtonText = u8"Rafraîchir Les Maps";
 		SavePathText = u8"Sauvegarder Le Chemin";
 		MapsPerLineText = u8"Maps Par Ligne :";
+		SortMapsText = u8"Trier les maps";
+		SortByNameText = u8"Par nom";
+		SortByRecentText = u8"Jouées récemment";
+		FavoritesFirstText = u8"Les favoris sont toujours en premier. Clic droit sur une map pour l'ajouter.";
+		AddFavoriteText = u8"Ajouter aux favoris";
+		RemoveFavoriteText = u8"Retirer des favoris";
 		OpenMapDirText = u8"Ouvrir le dossier de la map";
 		DeleteMapText = u8"Supprimer la map";
 		NoMapFileText = u8"Aucun fichier de map (.upk ou .udk) dans ce dossier.\nClique pour l'ouvrir.";
