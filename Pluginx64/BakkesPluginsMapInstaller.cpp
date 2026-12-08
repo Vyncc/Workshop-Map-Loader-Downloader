@@ -275,26 +275,29 @@ namespace
 		return CleanHTMLText(p_html.substr(contentBegin + 1, contentEnd - contentBegin - 1));
 	}
 
-	std::vector<std::string> ExtractSpanValues(const std::string& p_html, const std::string& p_class)
+	std::vector<std::string> ExtractTagValues(const std::string& p_html, const std::string& p_tagName, const std::string& p_class)
 	{
 		std::vector<std::string> values;
 		std::string classMarker = "class=\"" + p_class + "\"";
+		std::string openingTag = "<" + p_tagName;
+		std::string closingTag = "</" + p_tagName + ">";
 		size_t position = 0;
-		while ((position = p_html.find("<span", position)) != std::string::npos)
+		while ((position = p_html.find(openingTag, position)) != std::string::npos)
 		{
 			size_t tagEnd = p_html.find('>', position);
 			if (tagEnd == std::string::npos)
 				break;
 
 			std::string tag = p_html.substr(position, tagEnd - position + 1);
-			if (tag.find(classMarker) != std::string::npos)
+			bool sameTagName = tag.size() > openingTag.size() && std::isspace(static_cast<unsigned char>(tag[openingTag.size()]));
+			if (sameTagName && tag.find(classMarker) != std::string::npos)
 			{
-				size_t spanEnd = p_html.find("</span>", tagEnd);
-				if (spanEnd == std::string::npos)
+				size_t elementEnd = p_html.find(closingTag, tagEnd);
+				if (elementEnd == std::string::npos)
 					break;
 
-				values.push_back(CleanHTMLText(p_html.substr(tagEnd + 1, spanEnd - tagEnd - 1)));
-				position = spanEnd + 7;
+				values.push_back(CleanHTMLText(p_html.substr(tagEnd + 1, elementEnd - tagEnd - 1)));
+				position = elementEnd + closingTag.size();
 			}
 			else
 			{
@@ -302,6 +305,26 @@ namespace
 			}
 		}
 		return values;
+	}
+
+	std::vector<std::string> ExtractSpanValues(const std::string& p_html, const std::string& p_class)
+	{
+		return ExtractTagValues(p_html, "span", p_class);
+	}
+
+	// The map header shows its counts as "<span>18.6K views</span>".
+	std::string ExtractHeaderCount(const std::string& p_html, const std::string& p_label)
+	{
+		std::string marker = " " + p_label + "</span>";
+		size_t position = p_html.find(marker);
+		if (position == std::string::npos)
+			return "";
+
+		size_t valueBegin = p_html.rfind('>', position);
+		if (valueBegin == std::string::npos)
+			return "";
+
+		return CleanHTMLText(p_html.substr(valueBegin + 1, position - valueBegin - 1));
 	}
 
 	std::string RemoveSuffix(std::string p_value, const std::string& p_suffix)
@@ -563,6 +586,21 @@ namespace
 				return entry.path();
 		}
 		return std::nullopt;
+	}
+
+	//true once the map file is there, either directly or inside a wrapper folder that NormalizeSingleWrapperDirectory moves up afterwards
+	bool HasExtractedMapFile(const std::filesystem::path& p_directory)
+	{
+		if (FindMapFile(p_directory).has_value())
+			return true;
+
+		std::error_code error;
+		for (std::filesystem::directory_iterator it(p_directory, error), end; !error && it != end; it.increment(error))
+		{
+			if (it->is_directory(error) && FindMapFile(it->path()).has_value())
+				return true;
+		}
+		return false;
 	}
 
 	void NormalizeSingleWrapperDirectory(const std::filesystem::path& p_directory, const std::filesystem::path& p_zipPath)
@@ -886,6 +924,10 @@ bool BakkesPluginsMapInstaller::ParseMapHTML(const std::string& p_detailsHTML, c
 	p_mapInfo.m_lastUpdatedDate = ExtractDefinitionValue(p_detailsHTML, "Last Updated");
 	p_mapInfo.m_views = ExtractDefinitionValue(p_detailsHTML, "Views");
 	p_mapInfo.m_downloads = ExtractDefinitionValue(p_detailsHTML, "Downloads");
+	if (p_mapInfo.m_views.empty())
+		p_mapInfo.m_views = ExtractHeaderCount(p_detailsHTML, "views");
+	if (p_mapInfo.m_downloads.empty())
+		p_mapInfo.m_downloads = ExtractHeaderCount(p_detailsHTML, "downloads");
 
 	size_t navigation = p_versionsHTML.find("<nav aria-label=\"Map detail tabs\"");
 	size_t versionsEnd = navigation == std::string::npos ? std::string::npos : p_versionsHTML.find("</section>", navigation);
@@ -904,7 +946,10 @@ bool BakkesPluginsMapInstaller::ParseMapHTML(const std::string& p_detailsHTML, c
 
 		std::string article = p_versionsHTML.substr(articlePosition, articleEnd - articlePosition + 10);
 		std::vector<std::string> versionValues = ExtractSpanValues(article, "text-lg font-semibold text-gray-900");
-		std::vector<std::string> dateValues = ExtractSpanValues(article, "text-sm text-gray-500");
+		// The site now puts the release date in a <time> element; older pages used a <span>.
+		std::vector<std::string> dateValues = ExtractTagValues(article, "time", "text-sm text-gray-500");
+		if (dateValues.empty())
+			dateValues = ExtractSpanValues(article, "text-sm text-gray-500");
 		std::vector<std::string> detailValues = ExtractSpanValues(article, "inline-flex items-center gap-1");
 
 		size_t downloadPosition = article.find("href=\"https://cdn.bakkesplugins.com/");
@@ -921,6 +966,9 @@ bool BakkesPluginsMapInstaller::ParseMapHTML(const std::string& p_detailsHTML, c
 		{
 			BakkesPluginsMapVersion version;
 			version.m_version = versionValues[0];
+			// The site prints its own "v" before versions that already start with one ("vv1.0.1").
+			if (version.m_version.size() > 2 && std::tolower(static_cast<unsigned char>(version.m_version[0])) == 'v' && std::tolower(static_cast<unsigned char>(version.m_version[1])) == 'v')
+				version.m_version.erase(0, 1);
 			version.m_releaseDate = dateValues[0];
 			version.m_fileSize = detailValues[0];
 			version.m_downloads = RemoveSuffix(detailValues[1], "downloads");
@@ -1189,7 +1237,7 @@ void BakkesPluginsMapInstaller::InstallMap(BakkesPluginsMapInfo p_mapInfo, Bakke
 				throw std::runtime_error("PowerShell failed to extract the downloaded ZIP.");
 		}
 
-		for (int attempt = 0; attempt < 30 && !FindMapFile(stagePath).has_value(); attempt++)
+		for (int attempt = 0; attempt < 30 && !HasExtractedMapFile(stagePath); attempt++)
 		{
 			if (m_cancelRequested)
 				throw std::runtime_error("Installation cancelled.");
@@ -1211,7 +1259,16 @@ void BakkesPluginsMapInstaller::InstallMap(BakkesPluginsMapInfo p_mapInfo, Bakke
 		std::string imageExtension = GetBakkesPluginsImageExtension(p_mapInfo.m_previewUrl);
 		std::filesystem::path imagePath = stagePath / (SanitizeFileName(p_mapInfo.m_name) + imageExtension);
 		if (!DownloadFile(p_mapInfo.m_previewUrl, imagePath, this, downloadError))
-			throw std::runtime_error("Unable to download the map image: " + downloadError);
+		{
+			if (m_cancelRequested)
+				throw std::runtime_error("Installation cancelled.");
+
+			//the map itself is fine: install it without a preview (the list shows its "no preview" image) instead of failing
+			std::error_code removeImageError;
+			fs::remove(imagePath, removeImageError);
+			if (m_cvarManager)
+				m_cvarManager->log("Couldn't download the map preview, installing the map without it: " + downloadError);
+		}
 
 		WriteMapMetadata(stagePath, p_mapInfo, p_version);
 
