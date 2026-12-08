@@ -37,6 +37,15 @@ public:
 	std::string ConfirmLabelText;
 	std::string MapAddedSuccessfullyText;
 	std::string SelectZIPMapFileText;
+	std::string MapTaskAddingText;
+	std::string MapTaskExtractingText;
+	std::string MapTaskBackgroundText;
+	std::string WrongMapFileText;
+	std::string MapAlreadyExistsText;
+	std::string MapFolderErrorText;
+	std::string MapCopyErrorText;
+	std::string ExtractFailedText;
+	std::string NoMapInZipText;
 	std::string DownloadButtonText;
 	std::string ResultByText;
 	std::string DirNotExistText;

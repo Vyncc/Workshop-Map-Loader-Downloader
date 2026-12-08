@@ -312,77 +312,217 @@ void Pluginx64::AddMapManually(std::string mapName, std::string mapAuthor, std::
 	}
 
 
-	try
-	{
-		fs::create_directory(mapDestinationFolder); //create directory for the map downloaded
+	const bool useBatchFile = g_pluginConfig.UnzipMethod == "Bat";
+	const PluginTexts texts = g_pluginTexts; //a copy: the language can change while the task runs
+
+	//copying and extracting can take a while for big maps, so it runs in the background and the list refreshes when it's done
+	StartMapTask(g_pluginTexts.MapTaskAddingText, true, [=, this]() -> std::string {
+		if (!Utils::IsMapFileOrZip(mapFilePath))
+			return texts.WrongMapFileText;
+		if (workshopSafeMapName.empty())
+			return texts.FieldEmptyText;
+
+		std::error_code errorCode;
+		if (fs::exists(mapDestinationFolder, errorCode))
+			return texts.MapAlreadyExistsText;
+
+		fs::create_directory(mapDestinationFolder, errorCode); //fails in a folder the game isn't allowed to write to
+		if (errorCode)
+			return texts.MapFolderErrorText + errorCode.message();
 		cvarManager->log("Directory Created : " + mapDestinationFolder);
-	}
-	catch (const std::exception& ex) //manage errors when trying to create a folder in an administrator folder
-	{
-		cvarManager->log(ex.what());
-		g_pluginTexts.FolderErrorText = ex.what();
-		FolderErrorBool = true;
-		return;
-	}
 
-
-	std::string newZipFilePath = mapDestinationFolder + "/" + mapFilePath.filename().string();
-
-	if (Utils::DirectoryOrFileExists(mapFilePath))
-	{
-		fs::copy(mapFilePath, newZipFilePath); //copy map zip file to map directory
-		cvarManager->log("Map pasted : " + newZipFilePath);
-	}
-	else
-	{
-		cvarManager->log("Couldn't find map file to paste");
-		return;
-	}
-
-	CreateJSONLocalWorkshopInfos(workshopSafeMapName, mapDestinationFolder + "/", mapName, mapAuthor, mapDescription, "");
-	cvarManager->log("JSON Created : " + mapDestinationFolder + "/" + workshopSafeMapName + ".json");
-
-	if (Utils::DirectoryOrFileExists(imagePath))
-	{
-		fs::copy(imagePath, mapDestinationFolder + "/" + imagePath.filename().string()); //copy preview to map directory
-		cvarManager->log("Preview pasted : " + mapDestinationFolder + "/" + imagePath.filename().string());
-	}
-	else
-	{
-		cvarManager->log("Couldn't find preview to paste");
-	}
-
-	if (g_pluginConfig.UnzipMethod == "Bat")
-	{
-		Utils::CreateUnzipBatchFile(g_pluginConfig.BakkesmodPath, mapDestinationFolder, newZipFilePath);
-	}
-	else
-	{
-		std::string extractCommand = "powershell.exe Expand-Archive -LiteralPath '" + newZipFilePath + "' -DestinationPath '" + mapDestinationFolder + "'";
-		system(extractCommand.c_str());
-	}
-
-	int checkTime = 0; //this isn't good but I don't care
-	while (UdkInDirectory(mapDestinationFolder) == "Null")
-	{
-		cvarManager->log("Extracting zip file");
-		if (checkTime > 10)
+		const fs::path newMapFilePath = fs::path(mapDestinationFolder) / mapFilePath.filename();
+		fs::copy_file(mapFilePath, newMapFilePath, errorCode); //copy the map zip (or map file) to the map directory
+		if (errorCode)
 		{
-			cvarManager->log("Failed extracting the map zip file");
-			return;
+			const std::string copyError = errorCode.message();
+			fs::remove_all(mapDestinationFolder, errorCode);
+			return texts.MapCopyErrorText + copyError;
 		}
-		Sleep(1000);
-		checkTime++;
+		cvarManager->log("Map pasted : " + newMapFilePath.string());
+
+		CreateJSONLocalWorkshopInfos(workshopSafeMapName, mapDestinationFolder + "/", mapName, mapAuthor, mapDescription, "");
+		cvarManager->log("JSON Created : " + mapDestinationFolder + "/" + workshopSafeMapName + ".json");
+
+		if (!imagePath.empty() && Utils::DirectoryOrFileExists(imagePath))
+		{
+			fs::copy_file(imagePath, fs::path(mapDestinationFolder) / imagePath.filename(), errorCode); //copy preview to map directory
+			cvarManager->log(errorCode ? "Couldn't paste the preview : " + errorCode.message() : "Preview pasted : " + imagePath.filename().string());
+		}
+
+		if (Utils::HasExtension(newMapFilePath, { L".zip" }))
+		{
+			const std::string extractError = ExtractMapZip(newMapFilePath, mapDestinationFolder, useBatchFile, texts);
+			if (!extractError.empty())
+				return extractError; //the folder stays with its zip, so the map shows up as not extracted and can be extracted from the list
+		}
+
+		renameFileToUPK(mapDestinationFolder);
+		cvarManager->log(mapName + " added successfully!");
+		return "";
+		});
+}
+
+void Pluginx64::StartMapTask(const std::string& workingText, bool addsMap, std::function<std::string()> task)
+{
+	if (m_mapTaskRunning)
+		return;
+	if (m_mapTaskThread.joinable())
+		m_mapTaskThread.join();
+
+	m_mapTaskWorkingText = workingText;
+	m_mapTaskAddsMap = addsMap;
+	m_mapTaskError.clear();
+	m_mapTaskFinished = false;
+	m_mapTaskRunning = true;
+	m_mapTaskOpenPopup = true;
+
+	m_mapTaskThread = std::thread([this, task]() {
+		std::string error;
+		try
+		{
+			error = task();
+		}
+		catch (const std::exception& ex)
+		{
+			error = ex.what();
+		}
+		if (!error.empty())
+			cvarManager->log("Map task failed : " + error);
+
+		m_mapTaskError = error;
+		m_mapTaskRunning = false;
+		m_mapTaskFinished = true;
+		});
+}
+
+void Pluginx64::ExtractMapInBackground(const Map& map, bool useBatchFile)
+{
+	const fs::path zipPath = map.ZipFile;
+	const fs::path mapFolder = map.Folder;
+
+	const PluginTexts texts = g_pluginTexts; //a copy: the language can change while the task runs
+
+	StartMapTask(g_pluginTexts.MapTaskExtractingText, false, [this, zipPath, mapFolder, useBatchFile, texts]() -> std::string {
+		const std::string extractError = ExtractMapZip(zipPath, mapFolder, useBatchFile, texts);
+		if (extractError.empty())
+			renameFileToUPK(mapFolder);
+		return extractError;
+		});
+}
+
+std::string Pluginx64::ExtractMapZip(const std::filesystem::path& zipPath, const std::filesystem::path& mapFolder, bool useBatchFile, const PluginTexts& texts)
+{
+	auto hasMapFile = [](const fs::path& folder)
+	{
+		std::error_code errorCode;
+		for (fs::directory_iterator it(folder, errorCode), end; !errorCode && it != end; it.increment(errorCode))
+		{
+			if (it->is_regular_file(errorCode) && Utils::HasExtension(it->path(), { L".upk", L".udk" }))
+				return true;
+		}
+		return false;
+	};
+
+	//the folders that hold a map file, for zips that keep their map inside a folder
+	auto subfoldersWithMap = [&hasMapFile](const fs::path& folder)
+	{
+		std::vector<fs::path> subfolders;
+		std::error_code errorCode;
+		for (fs::directory_iterator it(folder, errorCode), end; !errorCode && it != end; it.increment(errorCode))
+		{
+			if (it->is_directory(errorCode) && hasMapFile(it->path()))
+				subfolders.push_back(it->path());
+		}
+		return subfolders;
+	};
+
+	std::string extractError;
+	if (!Utils::ExtractZip(zipPath, mapFolder, useBatchFile, g_pluginConfig.BakkesmodPath, extractError, &m_unloading))
+	{
+		cvarManager->log("Extraction failed : " + extractError);
+		return texts.ExtractFailedText + "\n" + extractError;
+	}
+
+	//PowerShell is done when it returns, but the batch file's extraction can still be copying when its script returns
+	for (int attempt = 0; useBatchFile && attempt < 30 && !m_unloading && !hasMapFile(mapFolder) && subfoldersWithMap(mapFolder).empty(); attempt++)
+		Sleep(500);
+
+	if (!hasMapFile(mapFolder))
+	{
+		const std::vector<fs::path> wrappers = subfoldersWithMap(mapFolder);
+		if (wrappers.empty())
+			return texts.NoMapInZipText;
+
+		if (wrappers.size() == 1)
+		{
+			//the map is inside one folder of the zip: move that folder's content up next to the zip
+			std::error_code errorCode;
+			std::vector<fs::path> wrappedEntries;
+			for (fs::directory_iterator it(wrappers[0], errorCode), end; !errorCode && it != end; it.increment(errorCode))
+				wrappedEntries.push_back(it->path());
+			for (const fs::path& entry : wrappedEntries)
+			{
+				std::error_code moveError;
+				fs::rename(entry, mapFolder / entry.filename(), moveError);
+			}
+			fs::remove(wrappers[0], errorCode); //only removed when everything moved
+		}
+		//with maps in several folders nothing is moved, the list shows the folder as holding several maps
 	}
 
 	cvarManager->log("File Extracted");
+	return "";
+}
 
-	cvarManager->log(mapName + " added successfully!");
-	AddedMapSccuessfully = true;
+void Pluginx64::renderMapTaskPopups()
+{
+	if (m_mapTaskFinished.exchange(false))
+	{
+		if (m_mapTaskThread.joinable())
+			m_mapTaskThread.join();
 
-	gameWrapper->SetTimeout([this, mapDestinationFolder](GameWrapper* gw) {
-		renameFileToUPK(mapDestinationFolder);
-		}, 1.f);
+		RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
+
+		if (!m_mapTaskError.empty())
+			ImGui::OpenPopup("##MapTaskError");
+		else if (m_mapTaskAddsMap)
+			AddedMapSccuessfully = true; //shows "Map added successfully !" on the next frame
+	}
+
+	if (m_mapTaskOpenPopup)
+	{
+		m_mapTaskOpenPopup = false;
+		if (m_mapTaskRunning)
+			ImGui::OpenPopup("##MapTaskWorking");
+	}
+
+	if (ImGui::BeginPopupModal("##MapTaskWorking", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+	{
+		static const char* dots[] = { "", ".", "..", "..." };
+		ImGui::TextUnformatted(m_mapTaskWorkingText.c_str());
+		ImGui::SameLine(0.f, 0.f);
+		ImGui::TextUnformatted(dots[static_cast<int>(ImGui::GetTime() * 3.0) % 4]);
+		ImGui::NewLine();
+		ImGui::TextDisabled("%s", g_pluginTexts.MapTaskBackgroundText.c_str());
+
+		if (!m_mapTaskRunning)
+			ImGui::CloseCurrentPopup();
+		ImGui::EndPopup();
+	}
+
+	if (ImGui::BeginPopupModal("##MapTaskError", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+	{
+		ImGui::TextUnformatted(m_mapTaskError.c_str());
+		ImGui::NewLine();
+
+		CenterNexIMGUItItem(100.f);
+		if (ImGui::Button("OK", ImVec2(100.f, 25.f)))
+		{
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
 }
 
 
@@ -396,12 +536,17 @@ void Pluginx64::CreateJSONLocalWorkshopInfos(std::string jsonFileName, std::stri
 	std::string filename = workshopMapPath + jsonFileName + ".json";
 	std::ofstream JSONFile(filename);
 
-	std::string Title = mapTitle;
-	std::string Author = mapAuthor;
-	std::string Description = mapDescription;
-	std::string PreviewUrl = mapPreviewUrl;
+	//written with jsoncpp so quotes and backslashes in a name or description stay valid json
+	Json::Value infos;
+	infos["Title"] = mapTitle;
+	infos["Author"] = mapAuthor;
+	infos["Description"] = mapDescription;
+	infos["PreviewUrl"] = mapPreviewUrl;
 
-	JSONFile << "{\"Title\":\"" + Title + "\",\"Author\":\"" + Author + "\",\"Description\":\"" + Description + "\",\"PreviewUrl\":\"" + PreviewUrl + "\"}";
+	Json::StreamWriterBuilder writer;
+	writer["indentation"] = "";
+	writer["emitUTF8"] = true;
+	JSONFile << Json::writeString(writer, infos);
 	JSONFile.close();
 }
 
@@ -866,5 +1011,9 @@ std::vector<std::string> Pluginx64::GetDrives()
 
 void Pluginx64::onUnload()
 {
+	m_unloading = true; //stops a running extraction instead of waiting for it
+	if (m_mapTaskThread.joinable())
+		m_mapTaskThread.join();
+
 	m_bakkesPluginsMapInstaller.Shutdown();
 }
