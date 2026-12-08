@@ -70,6 +70,7 @@ void Pluginx64::Render()
 		AddedMapSccuessfully = false;
 	}
 	renderInfoPopup("Add Map Successfull", g_pluginTexts.MapAddedSuccessfullyText.c_str()); //"Map added successfully !"
+	renderMapTaskPopups(); //Add Map / Extract running in the background, and their errors
 
 
 	if (ImGui::BeginMenuBar())
@@ -999,14 +1000,13 @@ void Pluginx64::renderExtractMapFilesPopup(Map curMap)
 		if (ImGui::Button("Powershell", ImVec2(100.f, 25.f)))
 		{
 			ImGui::CloseCurrentPopup();
-			std::string extractCommand = "powershell.exe Expand-Archive -LiteralPath '" + curMap.ZipFile.string() + "' -DestinationPath '" + curMap.Folder.string() + "/'";
-			system(extractCommand.c_str());
+			ExtractMapInBackground(curMap, false);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Batch File", ImVec2(100.f, 25.f)))
 		{
 			ImGui::CloseCurrentPopup();
-			Utils::CreateUnzipBatchFile(g_pluginConfig.BakkesmodPath, curMap.Folder.string() + "/", curMap.ZipFile.string());
+			ExtractMapInBackground(curMap, true);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button(g_pluginTexts.EMFStillDoesntWorkText.c_str(), ImVec2(110.f, 25.f)))//"Still doesn't work"
@@ -1326,7 +1326,7 @@ void Pluginx64::renderAddMapManuallyPopup()
 			FileExplorer::Config config;
 			config.showPreview = false;
 			config.showNewFolderButton = false;
-			config.fileFilters = { ".zip" };
+			config.fileFilters = { ".zip", ".udk", ".upk" };
 			addMapFileExplorer.SetConfig(config);
 			addMapFileExplorer.SetOnPathSelected([](const std::string& path, const std::string& selectedEntryPath) {
 				std::string selectedMapPath = selectedEntryPath.empty() ? path : selectedEntryPath;
@@ -1354,6 +1354,10 @@ void Pluginx64::renderAddMapManuallyPopup()
 				cvarManager->log("ERORRRRRR");
 				ImGui::OpenPopup("Add Map Error");
 			}
+			else if (!Utils::IsMapFileOrZip(std::string(mapfilePath))) //a folder, or a file that isn't a map
+			{
+				ImGui::OpenPopup("Add Map Wrong File");
+			}
 			else
 			{
 				ImGui::OpenPopup("Confirm Add Map");
@@ -1367,6 +1371,7 @@ void Pluginx64::renderAddMapManuallyPopup()
 			});
 
 		renderInfoPopup("Add Map Error", g_pluginTexts.FieldEmptyText.c_str()); //"A field is empty !"
+		renderInfoPopup("Add Map Wrong File", g_pluginTexts.WrongMapFileText.c_str()); //"Choose a map file: .zip, .udk or .upk."
 
 		ImGui::EndPopup();
 	}

@@ -205,6 +205,20 @@ public:
 	bool FolderErrorBool = false;
 	bool AcceptTheDownload = false;
 
+	//Add Map and Extract run on this thread so the game doesn't freeze; one task at a time
+	std::thread m_mapTaskThread;
+	std::atomic<bool> m_mapTaskRunning = false;
+	std::atomic<bool> m_mapTaskFinished = false; //set by the task when it ends, consumed while rendering
+	std::atomic<bool> m_unloading = false; //tells background work to stop
+	std::string m_mapTaskWorkingText;
+	std::string m_mapTaskError; //written by the task before m_mapTaskFinished is set, empty when it went fine
+	bool m_mapTaskAddsMap = false;
+	bool m_mapTaskOpenPopup = false; //the working popup is opened once, so it never fights another popup for the same spot
+	void StartMapTask(const std::string& workingText, bool addsMap, std::function<std::string()> task);
+	void ExtractMapInBackground(const Map& map, bool useBatchFile);
+	std::string ExtractMapZip(const std::filesystem::path& zipPath, const std::filesystem::path& mapFolder, bool useBatchFile, const PluginTexts& texts);
+	void renderMapTaskPopups();
+
 	BakkesPluginsMapInstaller m_bakkesPluginsMapInstaller;
 
 public:
