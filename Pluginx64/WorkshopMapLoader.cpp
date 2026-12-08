@@ -54,6 +54,17 @@ namespace
 
 		return p_defaultValue;
 	}
+
+	std::string ToUtf8(const std::wstring& p_value) //never throws, unlike path::string() with characters outside the code page
+	{
+		if(p_value.empty())
+			return "";
+
+		const int length = WideCharToMultiByte(CP_UTF8, 0, p_value.c_str(), static_cast<int>(p_value.size()), nullptr, 0, nullptr, nullptr);
+		std::string result(length, '\0');
+		WideCharToMultiByte(CP_UTF8, 0, p_value.c_str(), static_cast<int>(p_value.size()), result.data(), length, nullptr, nullptr);
+		return result;
+	}
 }
 
 void Pluginx64::onLoad()
@@ -155,140 +166,436 @@ void Pluginx64::RefreshMapsFunct(std::string mapsfolders)
 {
 	MapList.clear();
 
-	std::vector<std::filesystem::path> MapsDirectories;
+	//remember what was scanned so opening the window again only rescans when the maps folder changed
+	m_lastRefreshedFolder = mapsfolders;
+	std::error_code writeTimeError;
+	m_lastRefreshedWriteTime = fs::last_write_time(mapsfolders, writeTimeError);
 
-	for (const auto& dir : fs::directory_iterator(mapsfolders))
+	std::vector<std::filesystem::path> MapsDirectories;
+	std::vector<std::filesystem::path> LooseMapFiles; //.upk/.udk files placed directly in the maps folder
+
+	//the game's own packages live in CookedPCConsole: never list them as maps, each would get a Delete Map button
+	std::error_code gameFolderError;
+	const bool isGameFolder = fs::equivalent(mapsfolders, RLCookedPCConsole_Path, gameFolderError);
+
+	auto isLooseMapFile = [this, isGameFolder](const std::filesystem::path& p_path)
 	{
-		if (dir.is_directory())
+		if (isGameFolder)
+			return false;
+
+		const std::string extension = ToLowerConfigValue(p_path.extension().string());
+		if (extension != ".upk" && extension != ".udk")
+			return false;
+
+		for (const std::string& texture : WorkshopTexturesFilesList) //never list the workshop texture packages as maps
 		{
-			MapsDirectories.push_back(dir.path());
+			if (ToLowerConfigValue(p_path.filename().string()) == ToLowerConfigValue(texture))
+				return false;
+		}
+		return true;
+	};
+
+	std::error_code listError;
+	fs::directory_iterator mapsIterator(mapsfolders, fs::directory_options::skip_permission_denied, listError);
+	if (listError)
+	{
+		cvarManager->log("Couldn't read the maps folder : " + listError.message());
+		return;
+	}
+
+	for (; mapsIterator != fs::directory_iterator(); mapsIterator.increment(listError))
+	{
+		if (listError)
+		{
+			cvarManager->log("Stopped reading the maps folder : " + listError.message());
+			break;
+		}
+
+		try
+		{
+			const fs::directory_entry& dir = *mapsIterator;
+			const std::wstring entryName = dir.path().filename().wstring();
+			if (!entryName.empty() && entryName[0] == L'.') //hidden folders, like the Install Map tab's temporary .wml_install_ folders
+				continue;
+
+			std::error_code typeError;
+			if (dir.is_directory(typeError))
+			{
+				MapsDirectories.push_back(dir.path());
+			}
+			else if (dir.is_regular_file(typeError) && isLooseMapFile(dir.path()))
+			{
+				LooseMapFiles.push_back(dir.path());
+			}
+		}
+		catch (const std::exception& ex) //e.g. a name with characters the Windows code page can't represent
+		{
+			cvarManager->log("Skipped an entry in the maps folder : " + std::string(ex.what()));
 		}
 	}
 
-	if (MapsDirectories.size() == 0) { cvarManager->log("No maps detected"); return; }
+	if (MapsDirectories.size() == 0 && LooseMapFiles.size() == 0) { cvarManager->log("No maps detected"); return; }
 
 	for (int i = 0; i < MapsDirectories.size(); i++)
 	{
-		cvarManager->log("Checking files in : " + MapsDirectories.at(i).string() + "/");
-
-		std::filesystem::path CurrentMapDirectory = MapsDirectories.at(i);
-		Map map;
-		map.Folder = MapsDirectories.at(i).string();
-
-
-		renameFileToUPK(CurrentMapDirectory);		//rename the map udk to upk, for people that already had the plugin
-
-
-		int nbFilesInDirectory = 0;
-		//get the numbers of files in the current map directory
-		for (const auto& file : fs::directory_iterator(CurrentMapDirectory))
+		try
 		{
-			nbFilesInDirectory++;
-		}
+			cvarManager->log("Checking files in : " + MapsDirectories.at(i).string() + "/");
 
-		if (nbFilesInDirectory > 0)
-		{
-			int nbFiles = 0;
-			bool hasFoundUPK = false;
-			bool hasFoundPreview = false;
-			bool hasFoundJSON = false;
-			bool hasFoundZIP = false;
+			std::filesystem::path CurrentMapDirectory = MapsDirectories.at(i);
+			Map map;
+			map.Folder = MapsDirectories.at(i).string();
+
+
+			renameFileToUPK(CurrentMapDirectory);		//rename the map udk to upk, for people that already had the plugin
+
+
+			int nbFilesInDirectory = 0;
+			//get the numbers of files in the current map directory
 			for (const auto& file : fs::directory_iterator(CurrentMapDirectory))
 			{
-				std::string fileExtension = file.path().filename().extension().string();
-				nbFiles++;
+				nbFilesInDirectory++;
+			}
 
-
-
-				if (!hasFoundJSON && fileExtension == ".json")
+			if (nbFilesInDirectory > 0)
+			{
+				int nbFiles = 0;
+				bool hasFoundUPK = false;
+				bool hasFoundPreview = false;
+				bool hasFoundJSON = false;
+				bool hasFoundZIP = false;
+				for (const auto& file : fs::directory_iterator(CurrentMapDirectory))
 				{
-					if (file.path().filename().string().substr(0, file.path().filename().string().length() - 5) == CurrentMapDirectory.filename().string())//if JSON file name == the map folder's name
+					std::string fileExtension = file.path().filename().extension().string();
+					nbFiles++;
+
+
+
+					if (!hasFoundJSON && fileExtension == ".json")
 					{
-						map.JsonFile = file.path().string();
-						hasFoundJSON = true;
+						if (file.path().filename().string().substr(0, file.path().filename().string().length() - 5) == CurrentMapDirectory.filename().string())//if JSON file name == the map folder's name
+						{
+							map.JsonFile = file.path().string();
+							hasFoundJSON = true;
 
-						std::vector<std::string> MapInfosList = GetJSONLocalMapInfos(map.JsonFile);
-						map.mapName = MapInfosList.at(0);
-						map.mapDescription = MapInfosList.at(1);
-						map.mapAuthor = MapInfosList.at(2);
+							std::vector<std::string> MapInfosList = GetJSONLocalMapInfos(map.JsonFile);
+							map.mapName = MapInfosList.at(0);
+							map.mapDescription = MapInfosList.at(1);
+							map.mapAuthor = MapInfosList.at(2);
 
-						//cvarManager->log("Folder name  : " + CurrentMapDirectory.filename().string());
-						cvarManager->log("JSON name  : " + file.path().filename().string());
+							//cvarManager->log("Folder name  : " + CurrentMapDirectory.filename().string());
+							cvarManager->log("JSON name  : " + file.path().filename().string());
+						}
 					}
-				}
-				else
-				{
-					if (nbFiles == nbFilesInDirectory && hasFoundJSON == false)
+					else
 					{
-						map.JsonFile = "NoInfos";
-						cvarManager->log("No json found in this folder");
+						if (nbFiles == nbFilesInDirectory && hasFoundJSON == false)
+						{
+							map.JsonFile = "NoInfos";
+							cvarManager->log("No json found in this folder");
+						}
 					}
-				}
 
-				if ((!hasFoundPreview && fileExtension == ".png") || (!hasFoundPreview && fileExtension == ".jpg") || (!hasFoundPreview && fileExtension == ".jfif"))
-				{
-					map.PreviewImage = std::make_shared<ImageWrapper>(file.path(), false, true);
-					map.isPreviewImageLoaded = true;
-					cvarManager->log("Preview Loaded : " + file.path().string());
-					hasFoundPreview = true;
-				}
-				else
-				{
-					if (nbFiles == nbFilesInDirectory && hasFoundPreview == false)
+					if ((!hasFoundPreview && fileExtension == ".png") || (!hasFoundPreview && fileExtension == ".jpg") || (!hasFoundPreview && fileExtension == ".jfif"))
 					{
-						map.PreviewImage = std::make_shared<ImageWrapper>(IfNoPreviewImagePath, false, true); //if there is no preview image, it will load a red cross image
+						map.PreviewImage = std::make_shared<ImageWrapper>(file.path(), false, true);
 						map.isPreviewImageLoaded = true;
-						cvarManager->log("No preview found in this folder");
+						cvarManager->log("Preview Loaded : " + file.path().string());
+						hasFoundPreview = true;
+					}
+					else
+					{
+						if (nbFiles == nbFilesInDirectory && hasFoundPreview == false)
+						{
+							map.PreviewImage = std::make_shared<ImageWrapper>(IfNoPreviewImagePath, false, true); //if there is no preview image, it will load a red cross image
+							map.isPreviewImageLoaded = true;
+							cvarManager->log("No preview found in this folder");
+						}
+					}
+
+					if (!hasFoundZIP && fileExtension == ".zip")
+					{
+						map.ZipFile = file.path();
+						hasFoundZIP = true;
+					}
+					else
+					{
+						if (nbFiles == nbFilesInDirectory && hasFoundZIP == false)
+						{
+							map.ZipFile = "NoZipFound";
+							cvarManager->log("No .zip file found in this folder : " + CurrentMapDirectory.string());
+						}
+					}
+
+
+					if (!hasFoundUPK && fileExtension == ".upk")
+					{
+						map.UpkFile = file.path();
+						hasFoundUPK = true;
+					}
+					else
+					{
+						if (nbFiles == nbFilesInDirectory && hasFoundUPK == false)
+						{
+							map.UpkFile = "NoUpkFound";
+							cvarManager->log("No upk found in this folder : " + CurrentMapDirectory.string());
+							cvarManager->log("You have to extract the files manually of this .zip : " + CurrentMapDirectory.string() + "/" + CurrentMapDirectory.filename().string() + ".zip");
+						}
 					}
 				}
 
-				if (!hasFoundZIP && fileExtension == ".zip")
+				if (!hasFoundUPK)
 				{
-					map.ZipFile = file.path();
-					hasFoundZIP = true;
-				}
-				else
-				{
-					if (nbFiles == nbFilesInDirectory && hasFoundZIP == false)
+					//no map file at the top of the folder: look one level down, for zips that extracted into their own subfolder
+					std::vector<std::filesystem::path> nestedMapFiles;
+					for (const auto& subDirectory : fs::directory_iterator(CurrentMapDirectory))
 					{
-						map.ZipFile = "NoZipFound";
-						cvarManager->log("No .zip file found in this folder : " + CurrentMapDirectory.string());
+						if (!subDirectory.is_directory())
+							continue;
+
+						for (const auto& nestedFile : fs::directory_iterator(subDirectory.path()))
+						{
+							if (nestedFile.is_regular_file() && isLooseMapFile(nestedFile.path()))
+								nestedMapFiles.push_back(nestedFile.path());
+						}
 					}
-				}
 
-
-				if (!hasFoundUPK && fileExtension == ".upk")
-				{
-					map.UpkFile = file.path();
-					hasFoundUPK = true;
-				}
-				else
-				{
-					if (nbFiles == nbFilesInDirectory && hasFoundUPK == false)
+					if (nestedMapFiles.size() == 1)
 					{
-						map.UpkFile = "NoUpkFound";
-						cvarManager->log("No upk found in this folder : " + CurrentMapDirectory.string());
-						cvarManager->log("You have to extract the files manually of this .zip : " + CurrentMapDirectory.string() + "/" + CurrentMapDirectory.filename().string() + ".zip");
+						map.UpkFile = nestedMapFiles[0];
+						cvarManager->log("Map file found in a subfolder : " + map.UpkFile.string());
+					}
+					else if (nestedMapFiles.size() > 1)
+					{
+						map.severalMapFiles = true;
+						cvarManager->log(std::to_string(nestedMapFiles.size()) + " map files found in the subfolders of : " + CurrentMapDirectory.string());
 					}
 				}
 			}
+			else       //if the folder is empty
+			{
+				cvarManager->log("Empty folder !");
+				map.UpkFile = "EmptyFolder";
+				map.ZipFile = "EmptyFolder";
+				map.JsonFile = "EmptyFolder";
+				map.PreviewImage = std::make_shared<ImageWrapper>(IfNoPreviewImagePath, false, true); //if there is no preview image, it will load a red cross image
+				map.isPreviewImageLoaded = true;
+			}
+
+
+			MapList.push_back(map);
 		}
-		else       //if the folder is empty
+		catch (const std::exception& ex) //one unreadable folder shouldn't hide every other map
 		{
-			cvarManager->log("Empty folder !");
-			map.UpkFile = "EmptyFolder";
-			map.ZipFile = "EmptyFolder";
-			map.JsonFile = "EmptyFolder";
-			map.PreviewImage = std::make_shared<ImageWrapper>(IfNoPreviewImagePath, false, true); //if there is no preview image, it will load a red cross image
-			map.isPreviewImageLoaded = true;
+			cvarManager->log("Skipped a map folder : " + std::string(ex.what()));
 		}
-
-
-		MapList.push_back(map);
 		cvarManager->log("");
 	}
 
+	//Maps that are just a .upk/.udk dropped in the maps folder (no subfolder, no json)
+	for (const auto& mapFile : LooseMapFiles)
+	{
+		cvarManager->log("Map file found in the maps folder : " + mapFile.string());
 
+		Map map;
+		map.Folder = mapFile.parent_path();
+		map.UpkFile = mapFile;
+		map.ZipFile = "NoZipFound";
+		map.JsonFile = "NoInfos";
+		map.mapName = replace(mapFile.stem().string(), *"_", *" ");
+		map.isLooseFile = true;
+
+		//use an image with the same name as the map (MyMap.udk + MyMap.png) as its preview, if there is one
+		std::string previewPath = IfNoPreviewImagePath;
+		for (const std::string& imageExtension : { ".png", ".jpg", ".jfif" })
+		{
+			std::filesystem::path candidate = mapFile;
+			candidate.replace_extension(imageExtension);
+			if (Utils::DirectoryOrFileExists(candidate))
+			{
+				previewPath = candidate.string();
+				break;
+			}
+		}
+		map.PreviewImage = std::make_shared<ImageWrapper>(previewPath, false, true);
+		map.isPreviewImageLoaded = true;
+
+		MapList.push_back(map);
+	}
+
+	SortMapList();
+}
+
+std::string Pluginx64::GetMapTitle(const Map& map)
+{
+	if ((map.isLooseFile || map.JsonFile != "NoInfos") && !map.mapName.empty())
+		return map.mapName;
+
+	//no json, an empty folder, or a json without a title: the folder name
+	return replace(map.Folder.filename().string(), *"_", *" ");
+}
+
+void Pluginx64::DeleteMapFiles(const Map& map)
+{
+	std::error_code errorCode;
+
+	if (map.isLooseFile)
+		fs::remove(map.UpkFile, errorCode); //the folder is the whole maps folder here, so only delete the map file
+	else
+		fs::remove_all(map.Folder, errorCode);
+
+	if (errorCode)
+		cvarManager->log("Couldn't delete the map : " + errorCode.message());
+}
+
+void Pluginx64::RefreshMapsIfChanged()
+{
+	const std::string mapsFolder = g_pluginConfig.MapsFolderPathBuffer;
+	if (!Utils::DirectoryOrFileExists(mapsFolder))
+		return;
+
+	//a folder's modified time changes whenever something is added, removed or renamed directly inside it
+	std::error_code writeTimeError;
+	const std::filesystem::file_time_type writeTime = fs::last_write_time(mapsFolder, writeTimeError);
+	if (mapsFolder == m_lastRefreshedFolder && !writeTimeError && writeTime == m_lastRefreshedWriteTime)
+		return;
+
+	RefreshMapsFunct(mapsFolder);
+}
+
+std::string Pluginx64::GetMapKey(const Map& map)
+{
+	//the folder name for a map in its own folder (its .upk may get renamed), the file name for a loose map
+	const std::filesystem::path& keyPath = map.isLooseFile ? map.UpkFile : map.Folder;
+	return ToUtf8(keyPath.filename().wstring());
+}
+
+void Pluginx64::LoadMapListPrefs()
+{
+	m_mapListPrefsLoaded = true;
+
+	std::ifstream prefsFile(g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\maplist.json");
+	if (!prefsFile)
+		return;
+
+	Json::Value prefs;
+	Json::Reader reader;
+	if (!reader.parse(prefsFile, prefs) || !prefs.isObject())
+	{
+		cvarManager->log("maplist.json couldn't be read, using the default sorting");
+		return;
+	}
+
+	try //jsoncpp throws when a hand-edited value has the wrong type or is out of range
+	{
+		const Json::Value& sortMode = prefs["SortMode"];
+		m_mapSortMode = sortMode.isInt() && sortMode.asInt() == 1 ? 1 : 0;
+
+		for (const Json::Value& favorite : prefs["Favorites"])
+		{
+			if (favorite.isString())
+				m_favoriteMaps.insert(favorite.asString());
+		}
+
+		const Json::Value& lastPlayed = prefs["LastPlayed"];
+		if (lastPlayed.isObject())
+		{
+			for (const std::string& key : lastPlayed.getMemberNames())
+			{
+				if (lastPlayed[key].isInt64())
+					m_mapLastPlayed[key] = lastPlayed[key].asInt64();
+			}
+		}
+	}
+	catch (const std::exception& ex)
+	{
+		cvarManager->log(std::string("maplist.json has a value that couldn't be read : ") + ex.what());
+	}
+}
+
+void Pluginx64::SaveMapListPrefs()
+{
+	Json::Value prefs;
+	prefs["SortMode"] = m_mapSortMode;
+	prefs["Favorites"] = Json::Value(Json::arrayValue);
+	for (const std::string& favorite : m_favoriteMaps)
+		prefs["Favorites"].append(favorite);
+	prefs["LastPlayed"] = Json::Value(Json::objectValue);
+	for (const auto& [key, time] : m_mapLastPlayed)
+		prefs["LastPlayed"][key] = Json::Int64(time);
+
+	Json::StreamWriterBuilder writer;
+	writer["indentation"] = "\t";
+	std::ofstream prefsFile(g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\maplist.json");
+	if (prefsFile)
+		prefsFile << Json::writeString(writer, prefs);
+	else
+		cvarManager->log("Couldn't save maplist.json");
+}
+
+void Pluginx64::SortMapList()
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	for (Map& map : MapList)
+	{
+		const std::string key = GetMapKey(map);
+		map.isFavorite = m_favoriteMaps.count(key) > 0;
+		const auto lastPlayed = m_mapLastPlayed.find(key);
+		map.lastPlayed = lastPlayed != m_mapLastPlayed.end() ? lastPlayed->second : 0;
+	}
+
+	auto lowerTitle = [this](const Map& map)
+	{
+		std::string title = GetMapTitle(map);
+		std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return title;
+	};
+
+	std::stable_sort(MapList.begin(), MapList.end(), [&](const Map& a, const Map& b)
+		{
+			if (a.isFavorite != b.isFavorite)
+				return a.isFavorite;
+			if (m_mapSortMode == 1 && a.lastPlayed != b.lastPlayed)
+				return a.lastPlayed > b.lastPlayed;
+			return lowerTitle(a) < lowerTitle(b);
+		});
+}
+
+void Pluginx64::SetMapSortMode(int sortMode)
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	m_mapSortMode = sortMode;
+	SaveMapListPrefs();
+	SortMapList();
+}
+
+void Pluginx64::ToggleFavorite(const Map& map)
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	const std::string key = GetMapKey(map);
+	if (m_favoriteMaps.count(key))
+		m_favoriteMaps.erase(key);
+	else
+		m_favoriteMaps.insert(key);
+
+	SaveMapListPrefs();
+	SortMapList();
+}
+
+void Pluginx64::MarkMapPlayed(const Map& map)
+{
+	if (!m_mapListPrefsLoaded)
+		LoadMapListPrefs();
+
+	m_mapLastPlayed[GetMapKey(map)] = static_cast<long long>(std::time(nullptr));
+	SaveMapListPrefs();
+	SortMapList();
 }
 
 void Pluginx64::AddMapManually(std::string mapName, std::string mapAuthor, std::string mapDescription, std::filesystem::path mapsDirectoryPath, std::filesystem::path mapFilePath, std::filesystem::path imagePath)
@@ -411,7 +718,7 @@ std::vector<Map> Pluginx64::QuickSearch_GetMapList(std::string keyWord)
 	std::vector<Map> List;
 	for (auto map : MapList)
 	{
-		std::string mapName = map.mapName;
+		std::string mapName = GetMapTitle(map); //search the same title the tile shows (folder name when there is no json)
 
 		std::transform(mapName.begin(), mapName.end(), mapName.begin(), ::tolower); //transform a string to lowercase
 		std::transform(keyWord.begin(), keyWord.end(), keyWord.begin(), ::tolower); //transform a string to lowercase
