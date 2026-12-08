@@ -12,6 +12,7 @@ struct PluginConfig
 	int MapsDisplayMode = 0;
 	int NbTilesPerLine = 6;
 	bool EnableAntiFreezeFix = false;
+	std::string TexturesDownloadUrl; //empty uses the plugin's default link
 };
 
 extern PluginConfig g_pluginConfig;

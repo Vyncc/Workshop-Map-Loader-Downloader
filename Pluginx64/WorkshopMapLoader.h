@@ -168,11 +168,27 @@ public:
 		"EditorLandscapeResources.upk", "EditorMaterials.upk", "EditorMeshes.upk", "EditorResources.upk", "Engine_MI_Shaders.upk", "EngineBuildings.upk", "EngineDebugMaterials.upk",
 		"EngineMaterials.upk", "EngineResources.upk", "EngineVolumetrics.upk", "MapTemplateIndex.upk", "MapTemplates.upk", "mods.upk", "NodeBuddies.upk"
 	};
-	bool IsDownloading_WorkshopTextures;
-	std::vector<std::string> CheckExist_TexturesFiles();
-	void DownloadWorkshopTextures();
-	int Download_Textrures_Progress;
-	int DownloadTextrures_ProgressDisplayed;
+	std::atomic<bool> IsDownloading_WorkshopTextures = false; //true from the download until the files are installed
+	std::vector<std::string> CheckExist_TexturesFiles(); //cached: the menu asks every frame, the disk is checked every 2 seconds at most
+	void DownloadWorkshopTextures(); //runs on m_texturesThread
+	std::atomic<long long> Download_Textrures_Progress = 0;
+	std::atomic<long long> m_texturesDownloadTotal = 0; //0 until the server sends the size
+	std::atomic<bool> m_texturesInstalling = false; //downloaded, now extracting and copying
+	std::atomic<bool> m_texturesFinished = false; //set by the thread when it ends, consumed while rendering
+	std::thread m_texturesThread;
+	std::string m_texturesError; //written by the thread before m_texturesFinished is set, empty when it went fine
+	bool m_texturesKeptExtracted = false; //the extracted files were kept so they can be copied by hand
+	PluginTexts m_texturesTexts; //copies taken when the download starts
+	std::string m_texturesUrl;
+	bool m_texturesUseBatchFile = false;
+	std::vector<std::string> m_missingTextures;
+	bool m_missingTexturesChecked = false;
+	std::chrono::steady_clock::time_point m_missingTexturesCheckTime;
+	std::string InstallWorkshopTextures(bool& keptExtracted);
+	void StartTexturesDownload();
+	void UpdateTexturesDownload();
+	void renderTexturesProgressBar();
+	std::filesystem::path GetTexturesExtractFolder();
 
 public:
 	//Variables

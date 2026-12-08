@@ -71,6 +71,7 @@ void Pluginx64::Render()
 	}
 	renderInfoPopup("Add Map Successfull", g_pluginTexts.MapAddedSuccessfullyText.c_str()); //"Map added successfully !"
 	renderMapTaskPopups(); //Add Map / Extract running in the background, and their errors
+	UpdateTexturesDownload();
 
 
 	if (ImGui::BeginMenuBar())
@@ -134,6 +135,7 @@ void Pluginx64::Render()
 
 			if (ImGui::Selectable(g_pluginTexts.DlTexturesText.c_str())) //"Download Textures"
 			{
+				m_missingTexturesChecked = false; //look at the game folder again
 				DownloadTexturesBool = true;
 			}
 
@@ -353,11 +355,7 @@ void Pluginx64::Render()
 			if (IsDownloading_WorkshopTextures)
 			{
 				ImGui::Separator();
-
-				std::string ProgressBar_Label = Utils::ConvertToMB(std::to_string(DownloadTextrures_ProgressDisplayed)) + " / " + Utils::ConvertToMB(std::to_string(46970000));
-				Utils::RenderProgressBar(DownloadTextrures_ProgressDisplayed, 46970000.f, ImGui::GetCursorScreenPos(), ImVec2(1305.f, 24.f),
-					ImColor(112, 112, 112, 255), ImColor(33, 65, 103, 255), ProgressBar_Label.c_str());
-
+				renderTexturesProgressBar();
 				ImGui::Separator();
 			}
 
@@ -1119,6 +1117,18 @@ void Pluginx64::renderInfoPopup(const char* popupName, const char* label)
 	}
 }
 
+void Pluginx64::renderTexturesProgressBar()
+{
+	const long long downloaded = Download_Textrures_Progress;
+	const long long total = m_texturesDownloadTotal > 0 ? m_texturesDownloadTotal.load() : 46970000; //the old zip's size until the server sends it
+	const bool installing = m_texturesInstalling;
+
+	const std::string label = installing ? g_pluginTexts.DLTInstallingText
+		: Utils::ConvertToMB(std::to_string(downloaded)) + " / " + Utils::ConvertToMB(std::to_string(total));
+	Utils::RenderProgressBar(static_cast<float>(installing ? total : downloaded), static_cast<float>(total), ImGui::GetCursorScreenPos(), ImVec2(1305.f, 24.f),
+		ImColor(112, 112, 112, 255), ImColor(33, 65, 103, 255), label.c_str());
+}
+
 void Pluginx64::renderDownloadTexturesPopup(std::vector<std::string> missingTextureFiles)
 {
 	if (ImGui::BeginPopupModal("DownloadTextures", NULL, ImGuiWindowFlags_AlwaysAutoResize))
@@ -1131,12 +1141,30 @@ void Pluginx64::renderDownloadTexturesPopup(std::vector<std::string> missingText
 			if (IsDownloading_WorkshopTextures)
 			{
 				ImGui::Separator();
-
-				std::string ProgressBar_Label = Utils::ConvertToMB(std::to_string(DownloadTextrures_ProgressDisplayed)) + " / " + Utils::ConvertToMB(std::to_string(46970000));
-				Utils::RenderProgressBar(DownloadTextrures_ProgressDisplayed, 46970000.f, ImGui::GetCursorScreenPos(), ImVec2(1305.f, 24.f),
-					ImColor(112, 112, 112, 255), ImColor(33, 65, 103, 255), ProgressBar_Label.c_str());
-
+				renderTexturesProgressBar();
 				ImGui::Separator();
+			}
+			else if (!m_texturesError.empty())
+			{
+				ImGui::NewLine();
+				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.45f, 0.45f, 1.f));
+				ImGui::TextUnformatted(m_texturesError.c_str()); //may hold paths and server text, so never used as a format string
+				ImGui::PopStyleColor();
+
+				if (m_texturesKeptExtracted)
+				{
+					if (ImGui::Button(g_pluginTexts.DLTOpenExtractedText.c_str()))
+					{
+						const std::wstring extractedFolder = GetTexturesExtractFolder().wstring();
+						ShellExecute(NULL, L"open", extractedFolder.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+					}
+					ImGui::SameLine();
+					if (ImGui::Button(g_pluginTexts.OpenCPCCText.c_str())) //"Open CookedPCConsole Directory"
+					{
+						const std::wstring cookedFolder = RLCookedPCConsole_Path.wstring();
+						ShellExecute(NULL, L"open", cookedFolder.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+					}
+				}
 			}
 
 			ImGui::NewLine();
@@ -1176,8 +1204,7 @@ void Pluginx64::renderDownloadTexturesPopup(std::vector<std::string> missingText
 			CenterNexIMGUItItem(258.f);
 			if (ImGui::Button(g_pluginTexts.DownloadButtonText.c_str(), ImVec2(100.f, 25.f)))//"Download"
 			{
-				std::thread t2(&Pluginx64::DownloadWorkshopTextures, this);
-				t2.detach();
+				StartTexturesDownload(); //does nothing while a download is running
 			}
 			ImGui::SameLine();
 			if (ImGui::Button(g_pluginTexts.CloseText.c_str(), ImVec2(100.f, 25.f)))//"Close"<

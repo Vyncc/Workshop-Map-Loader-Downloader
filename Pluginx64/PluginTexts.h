@@ -69,6 +69,14 @@ public:
 	std::string DLTLabel2Text;
 	std::string DLTMissingFilesText;
 	std::string DLTTexturesInstalledText;
+	std::string DLTInstallingText;
+	std::string DLTDownloadFailedText;
+	std::string DLTServerAnsweredText;
+	std::string DLTNotAZipText;
+	std::string DLTExtractFailedText;
+	std::string DLTCopyFailedText;
+	std::string DLTMissingInZipText;
+	std::string DLTOpenExtractedText;
 	std::string CloseText;
 	std::string DontAskText;
 	std::string NewFolderText;
