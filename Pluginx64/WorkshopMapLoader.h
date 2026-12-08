@@ -260,6 +260,8 @@ public:
 	void renderNewUpdatePopup();
 	void renderInfoPopup(const char* popupName, const char* label);
 	void renderYesNoPopup(const char* popupName, const char* label, std::function<void()> yesFunc, std::function<void()> noFunc);
+	std::string m_yesNoError; //what the last Yes action threw
+	bool m_yesNoErrorPending = false;
 	void renderFolderErrorPopup();
 	void renderExtractMapFilesPopup(Map curMap);
 	void renderAcceptDownload();

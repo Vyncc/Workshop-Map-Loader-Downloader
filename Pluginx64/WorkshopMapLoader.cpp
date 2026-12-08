@@ -99,7 +99,7 @@ std::string Pluginx64::getMutatorsCommandString()
 		}
 	}
 
-	if (mutatorsCommandString.back() == ',')
+	if (!mutatorsCommandString.empty() && mutatorsCommandString.back() == ',') //empty when no mutator is selected
 	{
 		mutatorsCommandString = mutatorsCommandString.substr(0, mutatorsCommandString.size() - 1);
 	}
