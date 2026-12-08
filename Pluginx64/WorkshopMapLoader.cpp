@@ -480,7 +480,7 @@ std::vector<Map> Pluginx64::QuickSearch_GetMapList(std::string keyWord)
 	std::vector<Map> List;
 	for (auto map : MapList)
 	{
-		std::string mapName = map.mapName;
+		std::string mapName = GetMapTitle(map); //search the same title the tile shows (folder name when there is no json)
 
 		std::transform(mapName.begin(), mapName.end(), mapName.begin(), ::tolower); //transform a string to lowercase
 		std::transform(keyWord.begin(), keyWord.end(), keyWord.begin(), ::tolower); //transform a string to lowercase
