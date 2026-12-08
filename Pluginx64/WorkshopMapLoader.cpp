@@ -312,77 +312,217 @@ void Pluginx64::AddMapManually(std::string mapName, std::string mapAuthor, std::
 	}
 
 
-	try
-	{
-		fs::create_directory(mapDestinationFolder); //create directory for the map downloaded
+	const bool useBatchFile = g_pluginConfig.UnzipMethod == "Bat";
+	const PluginTexts texts = g_pluginTexts; //a copy: the language can change while the task runs
+
+	//copying and extracting can take a while for big maps, so it runs in the background and the list refreshes when it's done
+	StartMapTask(g_pluginTexts.MapTaskAddingText, true, [=, this]() -> std::string {
+		if (!Utils::IsMapFileOrZip(mapFilePath))
+			return texts.WrongMapFileText;
+		if (workshopSafeMapName.empty())
+			return texts.FieldEmptyText;
+
+		std::error_code errorCode;
+		if (fs::exists(mapDestinationFolder, errorCode))
+			return texts.MapAlreadyExistsText;
+
+		fs::create_directory(mapDestinationFolder, errorCode); //fails in a folder the game isn't allowed to write to
+		if (errorCode)
+			return texts.MapFolderErrorText + errorCode.message();
 		cvarManager->log("Directory Created : " + mapDestinationFolder);
-	}
-	catch (const std::exception& ex) //manage errors when trying to create a folder in an administrator folder
-	{
-		cvarManager->log(ex.what());
-		g_pluginTexts.FolderErrorText = ex.what();
-		FolderErrorBool = true;
-		return;
-	}
 
-
-	std::string newZipFilePath = mapDestinationFolder + "/" + mapFilePath.filename().string();
-
-	if (Utils::DirectoryOrFileExists(mapFilePath))
-	{
-		fs::copy(mapFilePath, newZipFilePath); //copy map zip file to map directory
-		cvarManager->log("Map pasted : " + newZipFilePath);
-	}
-	else
-	{
-		cvarManager->log("Couldn't find map file to paste");
-		return;
-	}
-
-	CreateJSONLocalWorkshopInfos(workshopSafeMapName, mapDestinationFolder + "/", mapName, mapAuthor, mapDescription, "");
-	cvarManager->log("JSON Created : " + mapDestinationFolder + "/" + workshopSafeMapName + ".json");
-
-	if (Utils::DirectoryOrFileExists(imagePath))
-	{
-		fs::copy(imagePath, mapDestinationFolder + "/" + imagePath.filename().string()); //copy preview to map directory
-		cvarManager->log("Preview pasted : " + mapDestinationFolder + "/" + imagePath.filename().string());
-	}
-	else
-	{
-		cvarManager->log("Couldn't find preview to paste");
-	}
-
-	if (g_pluginConfig.UnzipMethod == "Bat")
-	{
-		Utils::CreateUnzipBatchFile(g_pluginConfig.BakkesmodPath, mapDestinationFolder, newZipFilePath);
-	}
-	else
-	{
-		std::string extractCommand = "powershell.exe Expand-Archive -LiteralPath '" + newZipFilePath + "' -DestinationPath '" + mapDestinationFolder + "'";
-		system(extractCommand.c_str());
-	}
-
-	int checkTime = 0; //this isn't good but I don't care
-	while (UdkInDirectory(mapDestinationFolder) == "Null")
-	{
-		cvarManager->log("Extracting zip file");
-		if (checkTime > 10)
+		const fs::path newMapFilePath = fs::path(mapDestinationFolder) / mapFilePath.filename();
+		fs::copy_file(mapFilePath, newMapFilePath, errorCode); //copy the map zip (or map file) to the map directory
+		if (errorCode)
 		{
-			cvarManager->log("Failed extracting the map zip file");
-			return;
+			const std::string copyError = errorCode.message();
+			fs::remove_all(mapDestinationFolder, errorCode);
+			return texts.MapCopyErrorText + copyError;
 		}
-		Sleep(1000);
-		checkTime++;
+		cvarManager->log("Map pasted : " + newMapFilePath.string());
+
+		CreateJSONLocalWorkshopInfos(workshopSafeMapName, mapDestinationFolder + "/", mapName, mapAuthor, mapDescription, "");
+		cvarManager->log("JSON Created : " + mapDestinationFolder + "/" + workshopSafeMapName + ".json");
+
+		if (!imagePath.empty() && Utils::DirectoryOrFileExists(imagePath))
+		{
+			fs::copy_file(imagePath, fs::path(mapDestinationFolder) / imagePath.filename(), errorCode); //copy preview to map directory
+			cvarManager->log(errorCode ? "Couldn't paste the preview : " + errorCode.message() : "Preview pasted : " + imagePath.filename().string());
+		}
+
+		if (Utils::HasExtension(newMapFilePath, { L".zip" }))
+		{
+			const std::string extractError = ExtractMapZip(newMapFilePath, mapDestinationFolder, useBatchFile, texts);
+			if (!extractError.empty())
+				return extractError; //the folder stays with its zip, so the map shows up as not extracted and can be extracted from the list
+		}
+
+		renameFileToUPK(mapDestinationFolder);
+		cvarManager->log(mapName + " added successfully!");
+		return "";
+		});
+}
+
+void Pluginx64::StartMapTask(const std::string& workingText, bool addsMap, std::function<std::string()> task)
+{
+	if (m_mapTaskRunning)
+		return;
+	if (m_mapTaskThread.joinable())
+		m_mapTaskThread.join();
+
+	m_mapTaskWorkingText = workingText;
+	m_mapTaskAddsMap = addsMap;
+	m_mapTaskError.clear();
+	m_mapTaskFinished = false;
+	m_mapTaskRunning = true;
+	m_mapTaskOpenPopup = true;
+
+	m_mapTaskThread = std::thread([this, task]() {
+		std::string error;
+		try
+		{
+			error = task();
+		}
+		catch (const std::exception& ex)
+		{
+			error = ex.what();
+		}
+		if (!error.empty())
+			cvarManager->log("Map task failed : " + error);
+
+		m_mapTaskError = error;
+		m_mapTaskRunning = false;
+		m_mapTaskFinished = true;
+		});
+}
+
+void Pluginx64::ExtractMapInBackground(const Map& map, bool useBatchFile)
+{
+	const fs::path zipPath = map.ZipFile;
+	const fs::path mapFolder = map.Folder;
+
+	const PluginTexts texts = g_pluginTexts; //a copy: the language can change while the task runs
+
+	StartMapTask(g_pluginTexts.MapTaskExtractingText, false, [this, zipPath, mapFolder, useBatchFile, texts]() -> std::string {
+		const std::string extractError = ExtractMapZip(zipPath, mapFolder, useBatchFile, texts);
+		if (extractError.empty())
+			renameFileToUPK(mapFolder);
+		return extractError;
+		});
+}
+
+std::string Pluginx64::ExtractMapZip(const std::filesystem::path& zipPath, const std::filesystem::path& mapFolder, bool useBatchFile, const PluginTexts& texts)
+{
+	auto hasMapFile = [](const fs::path& folder)
+	{
+		std::error_code errorCode;
+		for (fs::directory_iterator it(folder, errorCode), end; !errorCode && it != end; it.increment(errorCode))
+		{
+			if (it->is_regular_file(errorCode) && Utils::HasExtension(it->path(), { L".upk", L".udk" }))
+				return true;
+		}
+		return false;
+	};
+
+	//the folders that hold a map file, for zips that keep their map inside a folder
+	auto subfoldersWithMap = [&hasMapFile](const fs::path& folder)
+	{
+		std::vector<fs::path> subfolders;
+		std::error_code errorCode;
+		for (fs::directory_iterator it(folder, errorCode), end; !errorCode && it != end; it.increment(errorCode))
+		{
+			if (it->is_directory(errorCode) && hasMapFile(it->path()))
+				subfolders.push_back(it->path());
+		}
+		return subfolders;
+	};
+
+	std::string extractError;
+	if (!Utils::ExtractZip(zipPath, mapFolder, useBatchFile, g_pluginConfig.BakkesmodPath, extractError, &m_unloading))
+	{
+		cvarManager->log("Extraction failed : " + extractError);
+		return texts.ExtractFailedText + "\n" + extractError;
+	}
+
+	//PowerShell is done when it returns, but the batch file's extraction can still be copying when its script returns
+	for (int attempt = 0; useBatchFile && attempt < 30 && !m_unloading && !hasMapFile(mapFolder) && subfoldersWithMap(mapFolder).empty(); attempt++)
+		Sleep(500);
+
+	if (!hasMapFile(mapFolder))
+	{
+		const std::vector<fs::path> wrappers = subfoldersWithMap(mapFolder);
+		if (wrappers.empty())
+			return texts.NoMapInZipText;
+
+		if (wrappers.size() == 1)
+		{
+			//the map is inside one folder of the zip: move that folder's content up next to the zip
+			std::error_code errorCode;
+			std::vector<fs::path> wrappedEntries;
+			for (fs::directory_iterator it(wrappers[0], errorCode), end; !errorCode && it != end; it.increment(errorCode))
+				wrappedEntries.push_back(it->path());
+			for (const fs::path& entry : wrappedEntries)
+			{
+				std::error_code moveError;
+				fs::rename(entry, mapFolder / entry.filename(), moveError);
+			}
+			fs::remove(wrappers[0], errorCode); //only removed when everything moved
+		}
+		//with maps in several folders nothing is moved, the list shows the folder as holding several maps
 	}
 
 	cvarManager->log("File Extracted");
+	return "";
+}
 
-	cvarManager->log(mapName + " added successfully!");
-	AddedMapSccuessfully = true;
+void Pluginx64::renderMapTaskPopups()
+{
+	if (m_mapTaskFinished.exchange(false))
+	{
+		if (m_mapTaskThread.joinable())
+			m_mapTaskThread.join();
 
-	gameWrapper->SetTimeout([this, mapDestinationFolder](GameWrapper* gw) {
-		renameFileToUPK(mapDestinationFolder);
-		}, 1.f);
+		RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
+
+		if (!m_mapTaskError.empty())
+			ImGui::OpenPopup("##MapTaskError");
+		else if (m_mapTaskAddsMap)
+			AddedMapSccuessfully = true; //shows "Map added successfully !" on the next frame
+	}
+
+	if (m_mapTaskOpenPopup)
+	{
+		m_mapTaskOpenPopup = false;
+		if (m_mapTaskRunning)
+			ImGui::OpenPopup("##MapTaskWorking");
+	}
+
+	if (ImGui::BeginPopupModal("##MapTaskWorking", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+	{
+		static const char* dots[] = { "", ".", "..", "..." };
+		ImGui::TextUnformatted(m_mapTaskWorkingText.c_str());
+		ImGui::SameLine(0.f, 0.f);
+		ImGui::TextUnformatted(dots[static_cast<int>(ImGui::GetTime() * 3.0) % 4]);
+		ImGui::NewLine();
+		ImGui::TextDisabled("%s", g_pluginTexts.MapTaskBackgroundText.c_str());
+
+		if (!m_mapTaskRunning)
+			ImGui::CloseCurrentPopup();
+		ImGui::EndPopup();
+	}
+
+	if (ImGui::BeginPopupModal("##MapTaskError", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+	{
+		ImGui::TextUnformatted(m_mapTaskError.c_str());
+		ImGui::NewLine();
+
+		CenterNexIMGUItItem(100.f);
+		if (ImGui::Button("OK", ImVec2(100.f, 25.f)))
+		{
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
 }
 
 
@@ -396,12 +536,17 @@ void Pluginx64::CreateJSONLocalWorkshopInfos(std::string jsonFileName, std::stri
 	std::string filename = workshopMapPath + jsonFileName + ".json";
 	std::ofstream JSONFile(filename);
 
-	std::string Title = mapTitle;
-	std::string Author = mapAuthor;
-	std::string Description = mapDescription;
-	std::string PreviewUrl = mapPreviewUrl;
+	//written with jsoncpp so quotes and backslashes in a name or description stay valid json
+	Json::Value infos;
+	infos["Title"] = mapTitle;
+	infos["Author"] = mapAuthor;
+	infos["Description"] = mapDescription;
+	infos["PreviewUrl"] = mapPreviewUrl;
 
-	JSONFile << "{\"Title\":\"" + Title + "\",\"Author\":\"" + Author + "\",\"Description\":\"" + Description + "\",\"PreviewUrl\":\"" + PreviewUrl + "\"}";
+	Json::StreamWriterBuilder writer;
+	writer["indentation"] = "";
+	writer["emitUTF8"] = true;
+	JSONFile << Json::writeString(writer, infos);
 	JSONFile.close();
 }
 
@@ -429,72 +574,266 @@ std::vector<Map> Pluginx64::QuickSearch_GetMapList(std::string keyWord)
 
 //Textures
 
+namespace
+{
+	//The textures zip is hosted as an asset of this repository's "workshop-textures" release.
+	//TexturesDownloadUrl in workshopmaploader.cfg replaces it, for a mirror or for testing
+	const char* DefaultTexturesDownloadUrl = "https://github.com/Vyncc/Workshop-Map-Loader-Downloader/releases/download/workshop-textures/Workshop-textures.zip";
+
+	bool StartsLikeAZip(const std::filesystem::path& p_path)
+	{
+		std::ifstream file(p_path, std::ios::binary);
+		char signature[4] = {};
+		return file.read(signature, 4) && signature[0] == 'P' && signature[1] == 'K' && signature[2] == 3 && signature[3] == 4;
+	}
+
+	std::vector<std::string> FindMissingTextures(const std::vector<std::string>& p_textureFiles, const std::filesystem::path& p_cookedFolder)
+	{
+		std::vector<std::string> missingFiles;
+		for (const std::string& textureFile : p_textureFiles)
+		{
+			if (!Utils::DirectoryOrFileExists(p_cookedFolder / textureFile))
+				missingFiles.push_back(textureFile);
+		}
+		return missingFiles;
+	}
+}
+
 void Pluginx64::DownloadWorkshopTextures()
 {
-	std::string ZipFilePath = g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\Textures.zip";
-	
-	if (!Utils::DirectoryOrFileExists(g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\Textures.zip")) //le if peut causer des problemes
+	bool keptExtracted = false;
+	std::string error;
+	try
 	{
-		IsDownloading_WorkshopTextures = true;
+		error = InstallWorkshopTextures(keptExtracted);
+	}
+	catch (const std::exception& ex)
+	{
+		error = ex.what();
+	}
 
-		cvarManager->log("Starting download : Workshop Textures");
+	if (!error.empty())
+		cvarManager->log("Workshop textures : " + error);
+	else
+		cvarManager->log("Workshop textures installed");
 
-		//download
-		CurlRequest req;
-		req.url = "https://cdn.discordapp.com/attachments/1062156148054179850/1062156149257932821/Workshop-textures.zip";
-		req.progress_function = [this](double file_size, double downloaded, ...)
+	m_texturesError = error;
+	m_texturesKeptExtracted = keptExtracted;
+	m_texturesInstalling = false;
+	IsDownloading_WorkshopTextures = false;
+	m_texturesFinished = true;
+}
+
+std::filesystem::path Pluginx64::GetTexturesExtractFolder()
+{
+	return fs::path(g_pluginConfig.BakkesmodPath) / "data" / "WorkshopMapLoader" / "temp" / "Textures";
+}
+
+std::string Pluginx64::InstallWorkshopTextures(bool& keptExtracted)
+{
+	const fs::path dataFolder = fs::path(g_pluginConfig.BakkesmodPath) / "data" / "WorkshopMapLoader";
+	const fs::path zipPath = dataFolder / "Textures.zip";
+	const fs::path partPath = dataFolder / "Textures.zip.part";
+	const fs::path extractFolder = GetTexturesExtractFolder();
+	std::error_code errorCode;
+
+	//a Textures.zip from an earlier try is reused only if it really is a zip (the old download saved error pages as Textures.zip)
+	if (Utils::DirectoryOrFileExists(zipPath) && !StartsLikeAZip(zipPath))
+	{
+		cvarManager->log("Textures.zip isn't a zip, downloading it again");
+		fs::remove(zipPath, errorCode);
+	}
+
+	if (!Utils::DirectoryOrFileExists(zipPath))
+	{
+		const std::string url = m_texturesUrl;
+		cvarManager->log("Starting download : Workshop Textures from " + url);
+
+		std::ofstream output(partPath, std::ios::binary | std::ios::trunc);
+		if (!output)
+			return m_texturesTexts.DLTDownloadFailedText + "can't write " + partPath.string();
+
+		CURL* curl = curl_easy_init();
+		if (!curl)
+			return m_texturesTexts.DLTDownloadFailedText + "curl couldn't start";
+
+		curl_write_callback writeToFile = [](char* data, size_t size, size_t count, void* userData) -> size_t
 		{
-			//cvarManager->log("Download progress : " + std::to_string(downloaded));
-			Download_Textrures_Progress = downloaded;
+			std::ofstream* file = static_cast<std::ofstream*>(userData);
+			file->write(data, size * count);
+			return file->good() ? size * count : 0;
+		};
+		curl_xferinfo_callback onProgress = [](void* userData, curl_off_t total, curl_off_t downloaded, curl_off_t, curl_off_t) -> int
+		{
+			Pluginx64* plugin = static_cast<Pluginx64*>(userData);
+			plugin->Download_Textrures_Progress = downloaded;
+			if (total > 0)
+				plugin->m_texturesDownloadTotal = total;
+			return plugin->m_unloading ? 1 : 0; //stop when the plugin unloads
 		};
 
-		HttpWrapper::SendCurlRequest(req, [this, ZipFilePath](int code, char* data, size_t size)
-			{
-				std::ofstream out_file{ ZipFilePath, std::ios_base::binary };
-				if (out_file)
-				{
-					out_file.write(data, size);
+		char curlError[CURL_ERROR_SIZE] = {};
+		const std::string userAgent = "WorkshopMapLoader/" + PluginVersion;
+		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L); //GitHub release links redirect to the file
+		curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+		curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L); //give up if it stays under 1 KB/s for a minute
+		curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent.c_str());
+		curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToFile);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &output);
+		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, onProgress);
+		curl_easy_setopt(curl, CURLOPT_XFERINFODATA, this);
 
-					cvarManager->log("Textures downloaded : " + ZipFilePath);
-					IsDownloading_WorkshopTextures = false;
-				}
-			});
+		const CURLcode result = curl_easy_perform(curl);
+		long responseCode = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
+		curl_easy_cleanup(curl);
+		output.close();
 
+		std::string downloadError;
+		if (result != CURLE_OK)
+			downloadError = curlError[0] ? curlError : curl_easy_strerror(result);
+		else if (responseCode < 200 || responseCode >= 300)
+			downloadError = m_texturesTexts.DLTServerAnsweredText + std::to_string(responseCode);
+		else if (!StartsLikeAZip(partPath))
+			downloadError = m_texturesTexts.DLTNotAZipText;
 
-		while (IsDownloading_WorkshopTextures)
+		if (!downloadError.empty())
 		{
-			cvarManager->log("downloading textures.......");
-
-			DownloadTextrures_ProgressDisplayed = Download_Textrures_Progress;
-			Sleep(500);
+			fs::remove(partPath, errorCode); //nothing half-downloaded or wrong is kept, so the next try starts clean
+			return m_texturesTexts.DLTDownloadFailedText + downloadError;
 		}
+
+		fs::remove(zipPath, errorCode);
+		fs::rename(partPath, zipPath, errorCode);
+		if (errorCode)
+			return m_texturesTexts.DLTDownloadFailedText + errorCode.message();
+		cvarManager->log("Textures downloaded : " + zipPath.string());
 	}
 
-	if (g_pluginConfig.UnzipMethod == "Bat")
+	m_texturesInstalling = true;
+
+	//extracted next to the plugin's data first, then only the texture files are copied into the game's folder
+	fs::remove_all(extractFolder, errorCode);
+	std::string extractError;
+	const bool extracted = Utils::ExtractZip(zipPath, extractFolder, m_texturesUseBatchFile, g_pluginConfig.BakkesmodPath, extractError, &m_unloading);
+
+	auto findExtracted = [&extractFolder](const std::string& fileName) -> fs::path
 	{
-		Utils::CreateUnzipBatchFile(g_pluginConfig.BakkesmodPath, RLCookedPCConsole_Path.string(), ZipFilePath);
-	}
-	else
+		std::error_code iterationError;
+		for (fs::recursive_directory_iterator it(extractFolder, iterationError), end; !iterationError && it != end; it.increment(iterationError))
+		{
+			if (it->is_regular_file(iterationError) && _wcsicmp(it->path().filename().wstring().c_str(), fs::path(fileName).wstring().c_str()) == 0)
+				return it->path();
+		}
+		return {};
+	};
+
+	//the batch file's extraction can still be copying when its script returns
+	for (int attempt = 0; extracted && attempt < 30 && !m_unloading && findExtracted(WorkshopTexturesFilesList.back()).empty(); attempt++)
+		Sleep(500);
+
+	std::vector<std::string> notInZip;
+	for (const std::string& textureFile : WorkshopTexturesFilesList)
 	{
-		std::string extractCommand = "powershell.exe Expand-Archive -LiteralPath '" + ZipFilePath + "' -DestinationPath '" + RLCookedPCConsole_Path.string() + "'";
-		system(extractCommand.c_str());
+		if (findExtracted(textureFile).empty())
+			notInZip.push_back(textureFile);
 	}
 
-	cvarManager->log("File Extracted");
+	if (!extracted || notInZip.size() == WorkshopTexturesFilesList.size())
+	{
+		//most likely a broken zip: removed so the next try downloads it again
+		fs::remove(zipPath, errorCode);
+		fs::remove_all(extractFolder, errorCode);
+		return m_texturesTexts.DLTExtractFailedText + (extractError.empty() ? "" : "\n" + extractError);
+	}
+
+	std::string copyError;
+	for (const std::string& textureFile : WorkshopTexturesFilesList)
+	{
+		const fs::path destination = RLCookedPCConsole_Path / textureFile;
+		const fs::path source = findExtracted(textureFile);
+		if (source.empty() || Utils::DirectoryOrFileExists(destination))
+			continue; //files already in the game folder are left as they are
+
+		fs::copy_file(source, destination, errorCode);
+		if (errorCode && copyError.empty())
+			copyError = textureFile + " : " + errorCode.message();
+	}
+
+	const std::vector<std::string> stillMissing = FindMissingTextures(WorkshopTexturesFilesList, RLCookedPCConsole_Path);
+	if (stillMissing.empty())
+	{
+		fs::remove_all(extractFolder, errorCode);
+		return "";
+	}
+
+	std::string missingList;
+	for (const std::string& textureFile : stillMissing)
+		missingList += (missingList.empty() ? "" : ", ") + textureFile;
+
+	if (!copyError.empty())
+	{
+		keptExtracted = true; //so they can be copied by hand
+		return m_texturesTexts.DLTCopyFailedText + "\n" + copyError;
+	}
+
+	fs::remove_all(extractFolder, errorCode);
+	return m_texturesTexts.DLTMissingInZipText + missingList;
+}
+
+void Pluginx64::StartTexturesDownload()
+{
+	if (IsDownloading_WorkshopTextures)
+		return;
+	if (m_texturesThread.joinable())
+		m_texturesThread.join();
+
+	m_texturesError.clear();
+	m_texturesKeptExtracted = false;
+	m_texturesFinished = false;
+	m_texturesInstalling = false;
+	Download_Textrures_Progress = 0;
+	m_texturesDownloadTotal = 0;
+
+	//copies the thread reads instead of the settings, which the menu can change during the download
+	m_texturesTexts = g_pluginTexts;
+	m_texturesUrl = g_pluginConfig.TexturesDownloadUrl.empty() ? DefaultTexturesDownloadUrl : g_pluginConfig.TexturesDownloadUrl;
+	m_texturesUseBatchFile = g_pluginConfig.UnzipMethod == "Bat";
+
+	IsDownloading_WorkshopTextures = true;
+	m_texturesThread = std::thread(&Pluginx64::DownloadWorkshopTextures, this);
+}
+
+void Pluginx64::UpdateTexturesDownload()
+{
+	if (!m_texturesFinished.exchange(false))
+		return;
+
+	if (m_texturesThread.joinable())
+		m_texturesThread.join();
+
+	m_missingTexturesChecked = false; //check the game folder again now
+	if (!m_texturesError.empty())
+		DownloadTexturesBool = true; //opens the textures popup, which shows what went wrong
 }
 
 std::vector<std::string> Pluginx64::CheckExist_TexturesFiles()
 {
-	std::vector<std::string> missingFiles;
-	for (auto textureFile : WorkshopTexturesFilesList)
+	const auto now = std::chrono::steady_clock::now();
+	if (!m_missingTexturesChecked || now - m_missingTexturesCheckTime > std::chrono::seconds(2))
 	{
-		if (!Utils::DirectoryOrFileExists(RLCookedPCConsole_Path.string() + "\\" + textureFile))
-		{
-			missingFiles.push_back(textureFile);
-		}
+		m_missingTextures = FindMissingTextures(WorkshopTexturesFilesList, RLCookedPCConsole_Path);
+		m_missingTexturesChecked = true;
+		m_missingTexturesCheckTime = now;
 	}
 
-	return missingFiles;
+	return m_missingTextures;
 }
 
 
@@ -627,7 +966,9 @@ void Pluginx64::SaveInCFG()
 	CFGFile << "MapsDisplayMode = \"" + std::to_string(g_pluginConfig.MapsDisplayMode) + "\"\n";
 	CFGFile << "nbTilesPerLine = \"" + std::to_string(g_pluginConfig.NbTilesPerLine) + "\"\n";
 	CFGFile << "PluginVersion = \"" + PluginVersion + "\"\n";
-	CFGFile << "EnableAntiFreezeFix = \"" + std::to_string(g_pluginConfig.EnableAntiFreezeFix) + "\"";
+	CFGFile << "EnableAntiFreezeFix = \"" + std::to_string(g_pluginConfig.EnableAntiFreezeFix) + "\"\n";
+	if (!g_pluginConfig.TexturesDownloadUrl.empty()) //only written when someone set it, the plugin's default link is used otherwise
+		CFGFile << "TexturesDownloadUrl = \"" + g_pluginConfig.TexturesDownloadUrl + "\"\n";
 
 	CFGFile.close();
 	cvarManager->log("Saved in cfg");
@@ -650,6 +991,7 @@ void Pluginx64::LoadConfig()
 	g_pluginConfig.MapsDisplayMode = 0;
 	g_pluginConfig.NbTilesPerLine = 6;
 	g_pluginConfig.EnableAntiFreezeFix = false;
+	g_pluginConfig.TexturesDownloadUrl.clear();
 
 	if(configExists)
 	{
@@ -689,6 +1031,8 @@ void Pluginx64::LoadConfig()
 			g_pluginConfig.NbTilesPerLine = ParseConfigInt(configValues["nbtilesperline"], g_pluginConfig.NbTilesPerLine, 2, 14);
 		if(configValues.count("enableantifreezefix"))
 			g_pluginConfig.EnableAntiFreezeFix = ParseConfigBool(configValues["enableantifreezefix"], g_pluginConfig.EnableAntiFreezeFix);
+		if(configValues.count("texturesdownloadurl"))
+			g_pluginConfig.TexturesDownloadUrl = TrimConfigValue(configValues["texturesdownloadurl"]);
 
 		if(configValues.count("unzipmethod"))
 		{
@@ -866,5 +1210,11 @@ std::vector<std::string> Pluginx64::GetDrives()
 
 void Pluginx64::onUnload()
 {
+	m_unloading = true; //stops a running extraction instead of waiting for it
+	if (m_mapTaskThread.joinable())
+		m_mapTaskThread.join();
+	if (m_texturesThread.joinable())
+		m_texturesThread.join(); //the download stops on its next progress callback
+
 	m_bakkesPluginsMapInstaller.Shutdown();
 }

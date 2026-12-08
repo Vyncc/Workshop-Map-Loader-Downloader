@@ -168,11 +168,27 @@ public:
 		"EditorLandscapeResources.upk", "EditorMaterials.upk", "EditorMeshes.upk", "EditorResources.upk", "Engine_MI_Shaders.upk", "EngineBuildings.upk", "EngineDebugMaterials.upk",
 		"EngineMaterials.upk", "EngineResources.upk", "EngineVolumetrics.upk", "MapTemplateIndex.upk", "MapTemplates.upk", "mods.upk", "NodeBuddies.upk"
 	};
-	bool IsDownloading_WorkshopTextures;
-	std::vector<std::string> CheckExist_TexturesFiles();
-	void DownloadWorkshopTextures();
-	int Download_Textrures_Progress;
-	int DownloadTextrures_ProgressDisplayed;
+	std::atomic<bool> IsDownloading_WorkshopTextures = false; //true from the download until the files are installed
+	std::vector<std::string> CheckExist_TexturesFiles(); //cached: the menu asks every frame, the disk is checked every 2 seconds at most
+	void DownloadWorkshopTextures(); //runs on m_texturesThread
+	std::atomic<long long> Download_Textrures_Progress = 0;
+	std::atomic<long long> m_texturesDownloadTotal = 0; //0 until the server sends the size
+	std::atomic<bool> m_texturesInstalling = false; //downloaded, now extracting and copying
+	std::atomic<bool> m_texturesFinished = false; //set by the thread when it ends, consumed while rendering
+	std::thread m_texturesThread;
+	std::string m_texturesError; //written by the thread before m_texturesFinished is set, empty when it went fine
+	bool m_texturesKeptExtracted = false; //the extracted files were kept so they can be copied by hand
+	PluginTexts m_texturesTexts; //copies taken when the download starts
+	std::string m_texturesUrl;
+	bool m_texturesUseBatchFile = false;
+	std::vector<std::string> m_missingTextures;
+	bool m_missingTexturesChecked = false;
+	std::chrono::steady_clock::time_point m_missingTexturesCheckTime;
+	std::string InstallWorkshopTextures(bool& keptExtracted);
+	void StartTexturesDownload();
+	void UpdateTexturesDownload();
+	void renderTexturesProgressBar();
+	std::filesystem::path GetTexturesExtractFolder();
 
 public:
 	//Variables
@@ -204,6 +220,20 @@ public:
 	bool UserIsChoosingYESorNO = false;
 	bool FolderErrorBool = false;
 	bool AcceptTheDownload = false;
+
+	//Add Map and Extract run on this thread so the game doesn't freeze; one task at a time
+	std::thread m_mapTaskThread;
+	std::atomic<bool> m_mapTaskRunning = false;
+	std::atomic<bool> m_mapTaskFinished = false; //set by the task when it ends, consumed while rendering
+	std::atomic<bool> m_unloading = false; //tells background work to stop
+	std::string m_mapTaskWorkingText;
+	std::string m_mapTaskError; //written by the task before m_mapTaskFinished is set, empty when it went fine
+	bool m_mapTaskAddsMap = false;
+	bool m_mapTaskOpenPopup = false; //the working popup is opened once, so it never fights another popup for the same spot
+	void StartMapTask(const std::string& workingText, bool addsMap, std::function<std::string()> task);
+	void ExtractMapInBackground(const Map& map, bool useBatchFile);
+	std::string ExtractMapZip(const std::filesystem::path& zipPath, const std::filesystem::path& mapFolder, bool useBatchFile, const PluginTexts& texts);
+	void renderMapTaskPopups();
 
 	BakkesPluginsMapInstaller m_bakkesPluginsMapInstaller;
 
