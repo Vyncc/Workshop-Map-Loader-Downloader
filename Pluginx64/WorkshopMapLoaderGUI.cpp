@@ -15,15 +15,6 @@ float windowSizeYBefore = ImGui::GetWindowSize().y;
 
 void Pluginx64::Render()
 {
-	HANDLE clip; //ClipBoard to copy and paste
-	if (OpenClipboard(NULL))
-	{
-		clip = GetClipboardData(CF_TEXT);
-		CloseClipboard();
-	}
-
-
-
 	ImGui::SetNextWindowSizeConstraints(ImVec2(1326.f, 690.f), ImVec2(1920.f, 1080.f));
 
 	if (!ImGui::Begin(menuTitle_.c_str(), &isWindowOpen_, ImGuiWindowFlags_MenuBar))
@@ -63,6 +54,13 @@ void Pluginx64::Render()
 		ImGui::OpenPopup("New Update");
 	}
 	renderNewUpdatePopup();
+
+	if (m_yesNoErrorPending) //opened here, outside the Yes/No popup that failed, so it stays on screen
+	{
+		ImGui::OpenPopup("Error##YesNo");
+		m_yesNoErrorPending = false;
+	}
+	renderInfoPopup("Error##YesNo", m_yesNoError.c_str());
 
 	if (AddedMapSccuessfully)
 	{
@@ -991,7 +989,7 @@ void Pluginx64::renderExtractMapFilesPopup(Map curMap)
 	if (ImGui::BeginPopupModal("ExtractMapFiles", NULL, ImGuiWindowFlags_AlwaysAutoResize))
 	{
 		std::string message = g_pluginTexts.EMFMessageText1 + curMap.ZipFile.filename().string() + g_pluginTexts.EMFMessageText2; //The map isn't extracted from              \nChoose an extract method (you need to click on refresh maps after extracting) :
-		ImGui::Text(message.c_str());
+		ImGui::TextUnformatted(message.c_str()); //a % in the zip's name must not be read as a format
 		ImGui::NewLine();
 
 
@@ -1017,7 +1015,7 @@ void Pluginx64::renderExtractMapFilesPopup(Map curMap)
 		if (ImGui::BeginPopupModal("ExtractManually", NULL, ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			std::string txt = g_pluginTexts.EMLabelText + curMap.ZipFile.filename().string(); //"If both of the extract methods didn't work, you need to extract the files manually of "
-			ImGui::Text(txt.c_str());
+			ImGui::TextUnformatted(txt.c_str());
 			ImGui::Text("Tutorial : ");
 			ImGui::SameLine();
 			renderLink("https://youtu.be/mI2PqkissiQ?t=124");
@@ -1052,7 +1050,7 @@ void Pluginx64::renderYesNoPopup(const char* popupName, const char* label, std::
 {
 	if (ImGui::BeginPopupModal(popupName, NULL, ImGuiWindowFlags_AlwaysAutoResize))
 	{
-		ImGui::Text(label);
+		ImGui::TextUnformatted(label);
 		ImGui::NewLine();
 
 		CenterNexIMGUItItem(208.f);
@@ -1067,8 +1065,9 @@ void Pluginx64::renderYesNoPopup(const char* popupName, const char* label, std::
 				catch (const std::exception& ex)
 				{
 					cvarManager->log(ex.what());
-					ImGui::OpenPopup("PasteMap");
-					renderInfoPopup("PasteMap", ex.what());
+					m_yesNoError = ex.what(); //shown by Render() in its own popup
+					m_yesNoErrorPending = true;
+					ImGui::CloseCurrentPopup();
 				}
 
 			}
@@ -1090,7 +1089,7 @@ void Pluginx64::renderFolderErrorPopup()
 	if (ImGui::BeginPopupModal("FolderError", NULL, ImGuiWindowFlags_AlwaysAutoResize))
 	{
 		ImGui::Text("Error : ");
-		ImGui::Text(g_pluginTexts.FolderErrorText.c_str()); // error message
+		ImGui::TextUnformatted(g_pluginTexts.FolderErrorText.c_str()); // error message
 		ImGui::NewLine();
 
 		CenterNexIMGUItItem(100.f);
@@ -1108,7 +1107,7 @@ void Pluginx64::renderInfoPopup(const char* popupName, const char* label)
 {
 	if (ImGui::BeginPopupModal(popupName, NULL, ImGuiWindowFlags_AlwaysAutoResize))
 	{
-		ImGui::Text(label);
+		ImGui::TextUnformatted(label);
 		ImGui::NewLine();
 		CenterNexIMGUItItem(100.f);
 		if (ImGui::Button("OK", ImVec2(100.f, 25.f)))
