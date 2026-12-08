@@ -25,6 +25,9 @@ void PluginTexts::SetLanguage(bool p_french)
 		MapsPerLineText = "Maps Per Line :";
 		OpenMapDirText = "Open map directory";
 		DeleteMapText = "Delete map";
+		NoMapFileText = "No map file (.upk or .udk) in this folder.\nClick to open it.";
+		SeveralMapFilesText = "Several maps in its subfolders, use one folder per map.\nClick to open it.";
+		EmptyFolderText = "This folder is empty.\nClick to open it.";
 		StartText = "Start";
 		CancelText = "Cancel";
 		AddMapText = "Add Map";
@@ -122,6 +125,9 @@ void PluginTexts::SetLanguage(bool p_french)
 		MapsPerLineText = u8"Maps Par Ligne :";
 		OpenMapDirText = u8"Ouvrir le dossier de la map";
 		DeleteMapText = u8"Supprimer la map";
+		NoMapFileText = u8"Aucun fichier de map (.upk ou .udk) dans ce dossier.\nClique pour l'ouvrir.";
+		SeveralMapFilesText = u8"Plusieurs maps dans ses sous-dossiers, une map par dossier.\nClique pour l'ouvrir.";
+		EmptyFolderText = u8"Ce dossier est vide.\nClique pour l'ouvrir.";
 		StartText = u8"Commencer";
 		CancelText = u8"Annuler";
 		AddMapText = u8"Ajouter Map";
