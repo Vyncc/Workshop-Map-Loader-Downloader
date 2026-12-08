@@ -25,6 +25,9 @@ public:
 	std::string MapsPerLineText;
 	std::string OpenMapDirText;
 	std::string DeleteMapText;
+	std::string NoMapFileText;
+	std::string SeveralMapFilesText;
+	std::string EmptyFolderText;
 	std::string StartText;
 	std::string CancelText;
 	std::string AddMapText;

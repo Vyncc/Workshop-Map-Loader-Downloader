@@ -18,6 +18,8 @@ struct Map
 	std::string JsonFile; //.json file found in the map directory
 	std::shared_ptr<ImageWrapper> PreviewImage;
 	bool isPreviewImageLoaded;
+	bool isLooseFile = false; //true when the .upk/.udk sits directly in the maps folder instead of in its own subfolder
+	bool severalMapFiles = false; //true when the folder has no map file itself but several in its subfolders
 };
 
 struct GameSetting
@@ -185,6 +187,12 @@ public:
 	std::vector<Map> MapList;
 	std::vector<std::string> GetJSONLocalMapInfos(std::string jsonFilePath);
 	void RefreshMapsFunct(std::string mapsfolders);
+	std::string GetMapTitle(const Map& map);
+	void DeleteMapFiles(const Map& map);
+	void RefreshMapsIfChanged();
+	std::atomic<bool> m_refreshPending = false; //set when the window opens or the maps folder changes, consumed while rendering
+	std::string m_lastRefreshedFolder;
+	std::filesystem::file_time_type m_lastRefreshedWriteTime{};
 	void AddMapManually(std::string mapName, std::string mapAuthor, std::string mapDescription, std::filesystem::path mapsDirectoryPath, std::filesystem::path mapFilePath, std::filesystem::path imagePath);
 
 public:

@@ -202,6 +202,9 @@ void Pluginx64::Render()
 	{
 		if (ImGui::BeginTabItem(g_pluginTexts.Tab1MapLoaderText.c_str())) // "Map Loader"
 		{
+			if (m_refreshPending.exchange(false)) //window just opened, or a new maps folder was picked
+				RefreshMapsIfChanged();
+
 			ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5.f);
 
 			CenterNexIMGUItItem(ImGui::CalcTextSize(g_pluginTexts.Label1Text.c_str()).x);
@@ -229,13 +232,14 @@ void Pluginx64::Render()
 				config.showPreview = false;
 				config.fileFilters = { ".udk", ".upk" };
 				mapsFolderExplorer.SetConfig(config);
-				mapsFolderExplorer.SetOnPathSelected([](const std::string& path, const std::string& selectedEntryPath) {
+				mapsFolderExplorer.SetOnPathSelected([this](const std::string& path, const std::string& selectedEntryPath) {
 					std::string selectedMapsPath = selectedEntryPath.empty()
 						? path
 						: fs::path(selectedEntryPath).parent_path().string();
 
 					strncpy(g_pluginConfig.MapsFolderPathBuffer, selectedMapsPath.c_str(), IM_ARRAYSIZE(g_pluginConfig.MapsFolderPathBuffer) - 1);
 					g_pluginConfig.MapsFolderPathBuffer[IM_ARRAYSIZE(g_pluginConfig.MapsFolderPathBuffer) - 1] = '\0';
+					m_refreshPending = true;
 				});
 				mapsFolderExplorer.Open(g_pluginConfig.MapsFolderPathBuffer);
 			}
@@ -248,6 +252,7 @@ void Pluginx64::Render()
 				if (Utils::DirectoryOrFileExists(g_pluginConfig.BakkesmodPath + "data\\WorkshopMapLoader\\"))
 				{
 					SaveInCFG();
+					m_refreshPending = true;
 
 					ImGui::OpenPopup("SavePath");
 				}
@@ -414,12 +419,11 @@ void Pluginx64::renderMaps()
 
 		for (auto map : MapList)
 		{
-			if (map.UpkFile == "NoUpkFound" && map.ZipFile != "EmptyFolder" && map.ZipFile != "NoZipFound")
+			if (map.UpkFile == "NoUpkFound" || map.UpkFile == "EmptyFolder")
 			{
-				NoUpk_MapList.push_back(map);
+				NoUpk_MapList.push_back(map); //not extracted, no map file, several map files or empty: shown first, with what's wrong
 			}
-
-			if (map.UpkFile != "NoUpkFound" && map.UpkFile != "EmptyFolder")
+			else
 			{
 				Good_MapList.push_back(map);
 			}
@@ -434,9 +438,20 @@ void Pluginx64::renderMaps()
 				ImFont* fontA = ImGui::GetDefaultFont();
 
 
+				const bool canExtract = curMap.UpkFile == "NoUpkFound" && !curMap.severalMapFiles &&
+					curMap.ZipFile != "NoZipFound" && curMap.ZipFile != "EmptyFolder";
+
 				if (ImGui::Button("##map", ImVec2(ImGui::GetWindowWidth(), 120)))
 				{
-					ImGui::OpenPopup("ExtractMapFiles");
+					if (canExtract)
+					{
+						ImGui::OpenPopup("ExtractMapFiles");
+					}
+					else //nothing to extract: open the folder so the user can see what's in it
+					{
+						std::wstring w_CurrentMapsDir = Utils::StringToWideString(curMap.Folder.string());
+						ShellExecute(NULL, L"open", w_CurrentMapsDir.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+					}
 				}
 				renderExtractMapFilesPopup(curMap);
 
@@ -465,22 +480,22 @@ void Pluginx64::renderMaps()
 					}
 				}
 
-				std::string mapName;
-				if (curMap.JsonFile == "NoInfos")
-				{
-					mapName = replace(curMap.Folder.filename().string(), *"_", *" ");
-				}
-				else
-				{
-					mapName = curMap.mapName;
-				}
+				std::string mapName = GetMapTitle(curMap);
+
+				std::string problemText = "This map wont work because the map isn't extracted, click to fix.";
+				if (curMap.severalMapFiles)
+					problemText = g_pluginTexts.SeveralMapFilesText;
+				else if (curMap.UpkFile == "EmptyFolder")
+					problemText = g_pluginTexts.EmptyFolderText;
+				else if (!canExtract)
+					problemText = g_pluginTexts.NoMapFileText;
 
 
 				draw_list->AddText(fontA, 25.f, ImVec2(ImageMax.x + 4.f, ButtonRectMin.y + 2.f), ImColor(255, 255, 255, 255),
 					mapName.c_str());
 
 				draw_list->AddText(fontA, 25.f, ImVec2(ImageMax.x + 4.f, ButtonRectMin.y + 40.f), ImColor(255, 0, 0, 255),
-					"This map wont work because the map isn't extracted, click to fix.");
+					problemText.c_str());
 
 				ImGui::EndGroup();
 
@@ -497,7 +512,7 @@ void Pluginx64::renderMaps()
 					if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
 					{
 						MapList.clear();
-						fs::remove_all(curMap.Folder);
+						DeleteMapFiles(curMap);
 						RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
 					}
 					ImGui::EndPopup();
@@ -591,7 +606,7 @@ void Pluginx64::renderMaps_DisplayMode_0(Map map)
 		if (map.JsonFile == "NoInfos")
 		{
 			draw_list->AddText(fontA, 25.f, ImVec2(ImageMax.x + 4.f, ButtonRectMin.y + 10.f), ImColor(255, 255, 255, 255),
-				replace(map.Folder.filename().string(), *"_", *" ").c_str());
+				GetMapTitle(map).c_str());
 		}
 		else
 		{
@@ -629,7 +644,7 @@ void Pluginx64::renderMaps_DisplayMode_0(Map map)
 
 			if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
 			{
-				fs::remove_all(map.Folder);
+				DeleteMapFiles(map);
 				RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
 			}
 			ImGui::EndPopup();
@@ -675,15 +690,7 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 
 		ImFont* fontA = ImGui::GetDefaultFont();
 
-		std::string mapTitle;
-		if (map.JsonFile == "NoInfos")
-		{
-			mapTitle = replace(map.Folder.filename().string(), *"_", *" ");
-		}
-		else
-		{
-			mapTitle = map.mapName;
-		}
+		std::string mapTitle = GetMapTitle(map);
 
 		if (ImGui::CalcTextSize(mapTitle.c_str()).x > (buttonWidth * 0.808f))
 		{
@@ -706,7 +713,7 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 
 			if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
 			{
-				fs::remove_all(map.Folder);
+				DeleteMapFiles(map);
 				RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
 			}
 			ImGui::EndPopup();
@@ -722,7 +729,7 @@ void Pluginx64::renderLaunchModePopup(Map curMap)
 		{
 			gameWrapper->Execute([&, curMap](GameWrapper* gw)
 				{
-					cvarManager->executeCommand("load_workshop \"" + curMap.Folder.string() + "/" + curMap.UpkFile.filename().string() + "\"");
+					cvarManager->executeCommand("load_workshop \"" + curMap.UpkFile.string() + "\"");
 				});
 
 			ImGui::CloseCurrentPopup();
@@ -830,7 +837,7 @@ void Pluginx64::renderCustomGamePopup(Map curMap)
 			{
 				gameWrapper->Execute([&, curMap](GameWrapper* gw)
 					{
-						gameWrapper->ExecuteUnrealCommand("start " + curMap.Folder.string() + "/" + curMap.UpkFile.filename().string() + "?game=" + gameModes->GetSelectedValue() + "?GameTags=BotsNone," + getMutatorsCommandString() + "?NumPublicConnections=" + std::to_string(nbPlayers) + "?NumOpenPublicConnections=" + std::to_string(nbPlayers) + "?Lan?Listen");
+						gameWrapper->ExecuteUnrealCommand("start " + curMap.UpkFile.string() + "?game=" + gameModes->GetSelectedValue() + "?GameTags=BotsNone," + getMutatorsCommandString() + "?NumPublicConnections=" + std::to_string(nbPlayers) + "?NumOpenPublicConnections=" + std::to_string(nbPlayers) + "?Lan?Listen");
 					});
 
 				//cvarManager->log("Command : start " + curMap.Folder.string() + "/" + curMap.UpkFile.filename().string() + "?game=" + gameModes->GetSelectedValue() + "?GameTags=BotsNone," + getMutatorsCommandString() + "?NumPublicConnections=" + std::to_string(nbPlayers) + "?NumOpenPublicConnections=" + std::to_string(nbPlayers) + "?Lan?Listen");
@@ -1436,6 +1443,7 @@ bool Pluginx64::IsActiveOverlay()
 void Pluginx64::OnOpen()
 {
 	isWindowOpen_ = true;
+	m_refreshPending = true; //list the maps right away instead of waiting for "Refresh Maps"
 
 }
 
