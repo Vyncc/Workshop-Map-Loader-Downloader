@@ -591,7 +591,7 @@ void Pluginx64::renderMaps_DisplayMode_0(Map map)
 		if (map.JsonFile == "NoInfos")
 		{
 			draw_list->AddText(fontA, 25.f, ImVec2(ImageMax.x + 4.f, ButtonRectMin.y + 10.f), ImColor(255, 255, 255, 255),
-				replace(map.Folder.filename().string(), *"_", *" ").c_str());
+				GetMapTitle(map).c_str());
 		}
 		else
 		{
@@ -629,7 +629,7 @@ void Pluginx64::renderMaps_DisplayMode_0(Map map)
 
 			if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
 			{
-				fs::remove_all(map.Folder);
+				DeleteMapFiles(map);
 				RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
 			}
 			ImGui::EndPopup();
@@ -675,15 +675,7 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 
 		ImFont* fontA = ImGui::GetDefaultFont();
 
-		std::string mapTitle;
-		if (map.JsonFile == "NoInfos")
-		{
-			mapTitle = replace(map.Folder.filename().string(), *"_", *" ");
-		}
-		else
-		{
-			mapTitle = map.mapName;
-		}
+		std::string mapTitle = GetMapTitle(map);
 
 		if (ImGui::CalcTextSize(mapTitle.c_str()).x > (buttonWidth * 0.808f))
 		{
@@ -706,7 +698,7 @@ void Pluginx64::renderMaps_DisplayMode_1(Map map, float buttonWidth)
 
 			if (ImGui::Selectable(g_pluginTexts.DeleteMapText.c_str())) // "Delete Map"
 			{
-				fs::remove_all(map.Folder);
+				DeleteMapFiles(map);
 				RefreshMapsFunct(g_pluginConfig.MapsFolderPathBuffer);
 			}
 			ImGui::EndPopup();
